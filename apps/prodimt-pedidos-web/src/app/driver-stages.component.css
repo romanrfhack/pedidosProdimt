@@ -36,7 +36,8 @@
   border-color: #173b3f;
 }
 
-.driver-stage-count {
+.driver-stage-count,
+.driver-batch-count {
   padding: 2px 4px;
   border-radius: 4px;
   background: #e8f0f1;
@@ -62,6 +63,10 @@
   gap: 6px;
   min-height: 49px;
   padding: 2px 7px 2px 2px;
+}
+
+.driver-customer-row-compact {
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 
 .driver-customer-name {
@@ -117,6 +122,108 @@
   padding: 0 7px 7px;
 }
 
+.driver-batch {
+  inline-size: min(100%, 54rem);
+}
+
+.driver-batch-line {
+  --detail-width: 4rem;
+  position: relative;
+  border-block-start: 1px solid #dce5e8;
+}
+
+.driver-batch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 44px;
+  padding: 5px calc(var(--detail-width) + 8px) 5px 6px;
+  font-size: .9rem;
+  line-height: 1.25;
+}
+
+.driver-batch-row:has(input:enabled) {
+  cursor: pointer;
+}
+
+.driver-batch-row input[type="checkbox"] {
+  flex: none;
+  inline-size: 20px;
+  block-size: 20px;
+  min-block-size: 0;
+  margin: 0;
+  accent-color: #216546;
+  cursor: inherit;
+}
+
+.driver-batch-product {
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.driver-batch-product small {
+  margin-block-start: 2px;
+}
+
+.driver-batch-quantity {
+  max-inline-size: min(30vw, 9rem);
+  color: #19393e;
+  text-align: end;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* The trigger shares the product row; its disclosure expands below both columns. */
+.driver-batch-detail > summary {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  list-style-position: inside;
+  inline-size: var(--detail-width);
+  min-block-size: 44px;
+  padding-block: 14px;
+  text-align: center;
+  color: #2e5359;
+  font-size: .78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.driver-batch-detail-body {
+  display: grid;
+  gap: 8px;
+  margin-block-end: 6px;
+  padding: 10px;
+  border-radius: 6px;
+  background: #f0f5f6;
+  overflow-wrap: anywhere;
+}
+
+.driver-batch-detail-body > p {
+  margin: 0;
+}
+
+.driver-batch-detail-body > button {
+  justify-self: start;
+}
+
+.driver-batch-actions {
+  display: flex;
+  padding-block-start: 8px;
+}
+
+.driver-batch-actions > button {
+  flex: 1 1 auto;
+}
+
+.driver-batch-count {
+  display: inline-block;
+  min-inline-size: 1.35rem;
+  margin-inline-start: 4px;
+}
+
 @media (max-width: 480px) {
   .driver-delivery-page,
   .driver-delivery-page .delivery-trip-area {
@@ -148,5 +255,13 @@
 @media (min-width: 620px) {
   .driver-stage {
     flex: 1;
+  }
+
+  .driver-batch-actions {
+    justify-content: flex-end;
+  }
+
+  .driver-batch-actions > button {
+    flex: 0 1 auto;
   }
 }

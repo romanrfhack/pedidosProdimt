@@ -33,12 +33,12 @@ export function deliveryFixture() {
   function assignment(order: any, line: any, index: number, quantity: number, loaded = false) {
     return { id: index === 1 ? partialAssignmentId : `52000000-0000-0000-0000-${String(index).padStart(12, '0')}`,
       orderId: order.orderId, orderLineId: line.orderLineId, customerId: order.customerId, customerName: order.customerName,
-      sequenceNumber: order.sequenceNumber, routeStopOrder: order.routeStopOrder, productName: line.productName, unitCode: 'kg',
+      sequenceNumber: order.sequenceNumber, routeStopOrder: order.routeStopOrder, productName: line.productName, unitCode: line.unitCode,
       requestedQuantity: line.requestedQuantity, assignedQuantity: quantity, releasedQuantity: 0,
       countedQuantity: loaded ? quantity : null, loadedQuantity: loaded ? quantity : null, deliveredQuantity: 0,
       returnedQuantity: 0, transferredOutQuantity: 0, transferredInQuantity: 0, custodyQuantity: loaded ? quantity : 0,
       pendingQuantity: line.requestedQuantity, status: loaded ? 'Loaded' : 'Assigned', version: 1,
-      currentOrderVersion: 1, hasOrderChanges: false, orderIsComplete: false,
+      currentOrderVersion: order.orderVersion, hasOrderChanges: false, orderIsComplete: false,
       ...location, mapsUrl: order.mapsUrl, hasStoreKey: order.hasStoreKey };
   }
   const trip: any = { id: deliveryTripId, date: deliveryDate, routeCode: 'A', routeName: 'Ruta A de ejemplo', tripNumber: 1,
@@ -54,7 +54,7 @@ export function deliveryFixture() {
     trips: [trip, { ...trip, id: secondDeliveryTripId, tripNumber: 2, assignments: [], events: [] }], orders };
   const writes: Array<{ path: string; body: any }> = [];
   const receipts = new Map<string, any>();
-  let loseDeliveryResponse = false;
+  let loseResponseFor: 'count' | 'deliver' | null = null;
   let conflict = false;
 
   function refresh() {
@@ -92,9 +92,22 @@ export function deliveryFixture() {
       const body = request.postDataJSON(); writes.push({ path, body });
       if (receipts.has(body.operationId)) return route.fulfill({ json: { ...receipts.get(body.operationId), replayed: true } });
       if (conflict) return route.fulfill({ status: 409, json: { error: 'El pedido cambió. Recarga y revisa la versión actual.' } });
-      const parts = path.split('/'), action = parts.at(-1);
+      const parts = path.split('/'), endpoint = parts.at(-1);
+      const action = endpoint === 'planned-count' ? 'count' : endpoint;
       let result: any = { id: `command-${writes.length}`, version: null, replayed: false };
-      const targetAssignment = dashboard.trips.flatMap((item: any) => item.assignments).find((item: any) => item.id === parts.at(-2));
+      let targetAssignment = dashboard.trips.flatMap((item: any) => item.assignments).find((item: any) => item.id === parts.at(-2));
+      if (endpoint === 'planned-count') {
+        const destination = dashboard.trips.find((item: any) => item.id === parts.at(-2));
+        const order = destination?.plannedOrders?.find((item: any) => item.orderId === body.orderId);
+        const line = order?.lines.find((item: any) => item.orderLineId === body.orderLineId);
+        if (!line || body.expectedOrderVersion !== order.orderVersion || body.expectedTripVersion !== destination.version) {
+          return route.fulfill({ status: 409, json: { error: 'La vuelta o el pedido cambió. Consulta la versión actual.' } });
+        }
+        targetAssignment = assignment(order, line, 10 + writes.length, line.availableQuantity);
+        destination.assignments.push(targetAssignment);
+        order.lines = order.lines.filter((item: any) => item.orderLineId !== line.orderLineId);
+        destination.plannedOrders = destination.plannedOrders.filter((item: any) => item.lines.length > 0);
+      }
       if (targetAssignment) {
         if (action === 'count') { targetAssignment.countedQuantity = body.quantity; targetAssignment.status = 'Counted'; }
         if (action === 'load') { targetAssignment.loadedQuantity = body.quantity; targetAssignment.status = 'Loaded'; }
@@ -125,12 +138,13 @@ export function deliveryFixture() {
         order.mapsUrl = body.mapsUrl; order.address = body.address; order.locationVersion++;
       }
       refresh(); receipts.set(body.operationId, result);
-      if (action === 'deliver' && loseDeliveryResponse) { loseDeliveryResponse = false; return route.abort('failed'); }
+      if (loseResponseFor !== null && action === loseResponseFor) { loseResponseFor = null; return route.abort('failed'); }
       return route.fulfill({ json: result });
     });
   }
   return { dashboard, trip, orders, writes, install, refresh,
     setPermissions: (value: string[]) => { permissions = value; },
-    loseNextDeliveryResponse: () => { loseDeliveryResponse = true; },
+    loseNextCountResponse: () => { loseResponseFor = 'count'; },
+    loseNextDeliveryResponse: () => { loseResponseFor = 'deliver'; },
     setConflict: (value: boolean) => { conflict = value; } };
 }

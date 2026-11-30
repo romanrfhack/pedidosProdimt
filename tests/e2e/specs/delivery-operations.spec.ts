@@ -10,6 +10,17 @@ const stage = (page: Page, label: string) => page.getByRole('button', { name: la
 const customerRow = (page: Page, customer: string) => page.getByTestId('delivery-customer')
   .filter({ has: page.getByRole('button', { name: customer, exact: true }) });
 const partialStop = (page: Page) => customerRow(page, partialCustomer).getByTestId('delivery-stop');
+const customerAction = (page: Page, customer: string, label: string) => customerRow(page, customer)
+  .getByRole('button', { name: `${label} para ${customer}`, exact: true });
+
+async function expandCustomer(page: Page, customer: string) {
+  const row = customerRow(page, customer);
+  const toggle = row.getByRole('button', { name: customer, exact: true });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  return row;
+}
 
 async function board(page: Page, state: Fixture, admin = false) {
   await state.install(page);
@@ -22,7 +33,7 @@ async function board(page: Page, state: Fixture, admin = false) {
 }
 
 async function openDelivery(page: Page) {
-  await stage(page, 'Registrar entrega').click();
+  await stage(page, 'Entrega').click();
   await customerRow(page, partialCustomer).getByRole('button', { name: `Registrar entrega para ${partialCustomer}`, exact: true }).click();
   const dialog = activeDialog(page);
   await expect(dialog.getByLabel('Cantidad (kg)', { exact: true })).toHaveValue('25');
@@ -33,9 +44,9 @@ test.beforeEach(async ({ request }) => { await request.post(`${api}/__test/reset
 
 test('entrega parcial conserva pedido de 50, carga de 25, entrega de 20 y saldo de 30 con 5 en custodia', async ({ page }) => {
   const state = deliveryFixture(); await board(page, state);
-  await expect(stage(page, 'Registrar conteo')).toHaveAttribute('aria-pressed', 'true');
-  await expect(stage(page, 'Registrar conteo').getByText('Registrar conteo', { exact: true })).toBeVisible();
-  for (const [label, abbreviation] of [['Confirmar carga', 'CC'], ['Registrar entrega', 'RE']]) {
+  await expect(stage(page, 'Conteo')).toHaveAttribute('aria-pressed', 'true');
+  await expect(stage(page, 'Conteo').getByText('Conteo', { exact: true })).toBeVisible();
+  for (const [label, abbreviation] of [['Carga', 'CC'], ['Entrega', 'RE']]) {
     const inactiveStage = stage(page, label);
     await expect(inactiveStage).toHaveAttribute('aria-pressed', 'false');
     await expect(inactiveStage.getByText(label, { exact: true })).toBeHidden();
@@ -52,8 +63,8 @@ test('entrega parcial conserva pedido de 50, carga de 25, entrega de 20 y saldo 
   await dialog.getByLabel('Observaciones', { exact: true }).fill('No pagó; se dejó una caja.');
   await dialog.getByRole('button', { name: 'Guardar entrega', exact: true }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(stage(page, 'Registrar entrega')).toHaveAttribute('aria-pressed', 'true');
-  await expect(stage(page, 'Registrar entrega').getByText('Registrar entrega', { exact: true })).toBeVisible();
+  await expect(stage(page, 'Entrega')).toHaveAttribute('aria-pressed', 'true');
+  await expect(stage(page, 'Entrega').getByText('Entrega', { exact: true })).toBeVisible();
   await expect(customerRow(page, compositeCustomer)).toHaveCount(0);
   expect(state.writes).toHaveLength(1);
   expect(state.writes[0].path).toBe(`/api/delivery/assignments/${partialAssignmentId}/deliver`);
@@ -72,66 +83,166 @@ test('entrega parcial conserva pedido de 50, carga de 25, entrega de 20 y saldo 
   await expect(partialStop(page).locator('.delivery-custody')).toContainText('5 kg');
 });
 
-test('conteo planeado y partidas de distintas unidades conservan cantidades independientes', async ({ page }) => {
+test('conteo y carga compactos registran sólo las partidas seleccionadas con sus unidades', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 820 });
   const state = deliveryFixture();
   state.orders[1].lines[1].unitCode = 'piece';
   state.trip.assignments[2].unitCode = 'piece';
-  const plannedCustomer = 'Cliente Planeado';
-  state.trip.plannedOrders = [{
-    ...state.orders[0], orderId: '53000000-0000-0000-0000-000000000003', customerId: 'customer-delivery-planned',
-    customerName: plannedCustomer, sequenceNumber: 3, routeStopOrder: 3,
-    lines: [{ orderLineId: '54000000-0000-0000-0000-000000000004', productId: 'product-planned',
-      productName: 'Tortilla planeada', unitCode: 'piece', requestedQuantity: 6, deliveredQuantity: 0,
-      reservedQuantity: 0, availableQuantity: 6 }]
-  }];
   await board(page, state);
 
-  const planned = customerRow(page, plannedCustomer);
-  await expect(planned.getByText('6 piezas', { exact: true })).toBeVisible();
-  await planned.getByRole('button', { name: `Registrar conteo para ${plannedCustomer}`, exact: true }).click();
-  const plannedDialog = activeDialog(page);
-  await expect(plannedDialog.getByLabel('Cantidad (piezas)', { exact: true })).toHaveValue('6');
-  await expect(plannedDialog.getByText('Pedido vigente 6 piezas · Disponible para contar 6 piezas', { exact: true })).toBeVisible();
-  await plannedDialog.getByRole('button', { name: 'Cerrar', exact: true }).click();
-  await expect(plannedDialog).toHaveCount(0);
-  await expect(planned.getByText('6 piezas', { exact: true })).toBeVisible();
-  expect(state.writes).toHaveLength(0);
-
   const row = customerRow(page, compositeCustomer);
-  const details = row.getByRole('button', { name: compositeCustomer, exact: true });
-  const stop = row.getByTestId('delivery-stop');
-  await expect(details).toHaveAttribute('aria-expanded', 'false');
-  await expect(stop).toBeHidden();
   await expect(row.getByText('10 kg · 2 piezas', { exact: true })).toBeVisible();
-  await row.getByRole('button', { name: `Registrar conteo para ${compositeCustomer}`, exact: true }).click();
+  await expandCustomer(page, compositeCustomer);
+  const a = row.getByRole('checkbox', { name: 'Producto A', exact: true });
+  const b = row.getByRole('checkbox', { name: 'Producto B', exact: true });
+  const count = customerAction(page, compositeCustomer, 'Registrar conteo');
+  const load = customerAction(page, compositeCustomer, 'Confirmar carga');
+  await expect(count).toHaveCount(1);
+  await expect(a).toBeChecked();
+  await expect(b).toBeChecked();
+  await a.uncheck();
+  await b.uncheck();
+  await expect(count).toBeDisabled();
+  await a.check();
+  await count.click();
+  await expect(a).toHaveCount(0);
+  await expect(b).not.toBeChecked();
+  await expect(count).toBeDisabled();
   await expect(activeDialog(page)).toHaveCount(0);
-  await expect(details).toHaveAttribute('aria-expanded', 'true');
-  const a = stop.getByTestId('delivery-line').filter({ hasText: 'Producto A' });
-  const b = stop.getByTestId('delivery-line').filter({ hasText: 'Producto B' });
-  await expect(a).toBeVisible();
-  await expect(b).toBeVisible();
-  await a.getByRole('button', { name: /Registrar conteo/ }).click();
-  await expect(activeDialog(page).getByLabel('Cantidad (kg)', { exact: true })).toHaveValue('10');
-  await activeDialog(page).getByRole('button', { name: 'Guardar conteo', exact: true }).click();
-  await expect(activeDialog(page)).toHaveCount(0);
-  await expect(a.getByRole('button', { name: /Registrar conteo/ })).toHaveCount(0);
-  await expect(a.getByRole('button', { name: /Confirmar carga/ })).toHaveCount(0);
-  await b.getByRole('button', { name: /Registrar conteo/ }).click();
-  await expect(activeDialog(page).getByLabel('Cantidad (piezas)', { exact: true })).toHaveValue('2');
-  await activeDialog(page).getByRole('button', { name: 'Guardar conteo', exact: true }).click();
-  await expect(activeDialog(page)).toHaveCount(0);
+  expect(state.writes.map(item => item.body.quantity)).toEqual([10]);
+  await b.check();
+  await count.click();
+  await expect(row).toHaveCount(0);
   const counted = state.trip.assignments.filter((item: any) => item.customerName === 'Cliente Compuesto');
   expect(counted.map((item: any) => item.requestedQuantity)).toEqual([10, 2]);
   expect(counted.map((item: any) => item.countedQuantity)).toEqual([10, 2]);
   expect(state.writes.map(item => item.body.quantity)).toEqual([10, 2]);
   expect(state.writes[0].path).not.toEqual(state.writes[1].path);
-  await expect(row).toHaveCount(0);
-  await stage(page, 'Confirmar carga').click();
-  await expect(stage(page, 'Confirmar carga')).toHaveAttribute('aria-pressed', 'true');
-  await expect(details).toHaveAttribute('aria-expanded', 'false');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await stage(page, 'Carga').click();
+  await expect(stage(page, 'Carga')).toHaveAttribute('aria-pressed', 'true');
+  await expandCustomer(page, compositeCustomer);
+  await expect(load).toHaveCount(1);
+  await expect(a).toBeChecked();
+  await expect(b).toBeChecked();
+  const loadingLine = row.getByTestId('delivery-line').filter({ has: page.getByRole('checkbox', { name: 'Producto A', exact: true }) });
+  const details = loadingLine.locator('summary');
+  const ordered = loadingLine.getByText('Pedido vigente', { exact: true });
+  await expect(details).toHaveAttribute('aria-label', 'Detalle de Producto A');
+  await expect(ordered).toBeHidden();
   await details.click();
-  await expect(a.getByRole('button', { name: /Confirmar carga/ })).toBeEnabled();
-  await expect(b.getByRole('button', { name: /Confirmar carga/ })).toBeEnabled();
+  await expect(ordered).toBeVisible();
+  await expect(loadingLine.getByText('Asignado a esta vuelta', { exact: true })).toBeVisible();
+  await details.click();
+  await expect(ordered).toBeHidden();
+  await b.uncheck();
+  await load.click();
+  await expect(a).toHaveCount(0);
+  await expect(b).not.toBeChecked();
+  expect(counted.map((item: any) => item.loadedQuantity)).toEqual([10, null]);
+  expect(state.writes.map(item => item.body.quantity)).toEqual([10, 2, 10]);
+  await b.check();
+  await load.click();
+  await expect(row).toHaveCount(0);
+  expect(counted.map((item: any) => item.loadedQuantity)).toEqual([10, 2]);
+  expect(state.writes.map(item => item.body.quantity)).toEqual([10, 2, 10, 2]);
+});
+
+test('un único conteo registra todas las partidas planeadas con la versión vigente de la vuelta', async ({ page }) => {
+  const state = deliveryFixture();
+  const plannedCustomer = 'Cliente Planeado';
+  const plannedOrder = {
+    ...state.orders[0], orderId: '53000000-0000-0000-0000-000000000003', customerId: 'customer-delivery-planned',
+    customerName: plannedCustomer, sequenceNumber: 3, routeStopOrder: 3,
+    lines: [
+      { orderLineId: '54000000-0000-0000-0000-000000000004', productId: 'planned-a', productName: 'Tortilla planeada',
+        unitCode: 'piece', requestedQuantity: 6, deliveredQuantity: 0, reservedQuantity: 0, availableQuantity: 6 },
+      { orderLineId: '54000000-0000-0000-0000-000000000005', productId: 'planned-b', productName: 'Otro producto planeado',
+        unitCode: 'kg', requestedQuantity: 4, deliveredQuantity: 0, reservedQuantity: 0, availableQuantity: 4 }
+    ]
+  };
+  state.orders.push(plannedOrder);
+  state.trip.plannedOrders = [{ ...plannedOrder, lines: [...plannedOrder.lines] }];
+  await board(page, state);
+  const row = await expandCustomer(page, plannedCustomer);
+  await expect(row.getByRole('checkbox', { name: 'Tortilla planeada', exact: true })).toBeChecked();
+  await expect(row.getByRole('checkbox', { name: 'Otro producto planeado', exact: true })).toBeChecked();
+  const firstLine = row.getByTestId('delivery-planned-line')
+    .filter({ has: page.getByRole('checkbox', { name: 'Tortilla planeada', exact: true }) });
+  await firstLine.getByText('Detalle', { exact: true }).click();
+  await firstLine.getByRole('button', { name: 'Ajustar cantidad', exact: true }).click();
+  const dialog = activeDialog(page);
+  await expect(dialog.getByLabel('Cantidad (piezas)', { exact: true })).toHaveValue('6');
+  await expect(dialog.getByText('Pedido vigente 6 piezas · Disponible para contar 6 piezas', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cerrar', exact: true }).click();
+  expect(state.writes).toHaveLength(0);
+  await customerAction(page, plannedCustomer, 'Registrar conteo').click();
+  await expect(row).toHaveCount(0);
+  expect(state.writes.map(item => item.body.quantity)).toEqual([6, 4]);
+  expect(state.writes.map(item => item.body.expectedTripVersion)).toEqual([1, 2]);
+  expect(new Set(state.writes.map(item => item.body.operationId)).size).toBe(2);
+  expect(state.trip.assignments.filter((item: any) => item.orderId === plannedOrder.orderId)
+    .map((item: any) => [item.countedQuantity, item.unitCode])).toEqual([[6, 'piece'], [4, 'kg']]);
+  await stage(page, 'Carga').click();
+  await expandCustomer(page, plannedCustomer);
+  await customerAction(page, plannedCustomer, 'Confirmar carga').click();
+  await expect(row).toHaveCount(0);
+  expect(state.writes.map(item => item.body.quantity)).toEqual([6, 4, 6, 4]);
+});
+
+test('un pedido modificado exige revisar la partida antes de registrar su conteo', async ({ page }) => {
+  const state = deliveryFixture();
+  state.orders[1].orderVersion = 2;
+  state.trip.assignments[1].currentOrderVersion = 2;
+  const changed = state.trip.assignments[2];
+  changed.currentOrderVersion = 2;
+  changed.hasOrderChanges = true;
+  await board(page, state);
+  const row = await expandCustomer(page, compositeCustomer);
+  const checkbox = page.getByRole('checkbox', { name: 'Producto B', exact: true });
+  await expect(checkbox).toBeDisabled();
+  await expect(checkbox).not.toBeChecked();
+  const count = customerAction(page, compositeCustomer, 'Registrar conteo');
+  await count.click();
+  await expect(row.getByRole('checkbox', { name: 'Producto A', exact: true })).toHaveCount(0);
+  await expect(count).toBeDisabled();
+  expect(state.writes.map(item => item.body.quantity)).toEqual([10]);
+  const line = row.getByTestId('delivery-line').filter({ has: checkbox });
+  await line.getByText('Detalle', { exact: true }).click();
+  await line.getByRole('button', { name: 'Revisar partida', exact: true }).click();
+  const dialog = activeDialog(page);
+  const save = dialog.getByRole('button', { name: 'Guardar conteo', exact: true });
+  await save.click();
+  await expect(dialog.getByRole('alert')).toContainText('Revisa y reconoce los cambios del pedido');
+  expect(state.writes).toHaveLength(1);
+  await dialog.getByRole('checkbox', { name: 'Revisé los cambios y las cantidades vigentes del pedido.', exact: true }).check();
+  await save.click();
+  await expect(row).toHaveCount(0);
+  expect(state.writes[1].body).toMatchObject({ quantity: 2, expectedOrderVersion: 2, acknowledgeOrderChange: true });
+});
+
+test('un conteo incierto detiene el lote y recupera la misma partida antes de continuar', async ({ page }) => {
+  const state = deliveryFixture();
+  state.loseNextCountResponse();
+  await board(page, state);
+  const row = await expandCustomer(page, compositeCustomer);
+  const count = customerAction(page, compositeCustomer, 'Registrar conteo');
+  await count.click();
+  const recovery = page.getByRole('region', { name: 'Operación sin confirmación', exact: true });
+  await expect(recovery).toBeVisible();
+  expect(state.writes).toHaveLength(1);
+  const original = state.writes[0];
+  await recovery.getByRole('button', { name: 'Reintentar operación', exact: true }).click();
+  await expect(recovery).toHaveCount(0);
+  await expect(row.getByRole('checkbox', { name: 'Producto A', exact: true })).toHaveCount(0);
+  expect(state.writes).toEqual([original, original]);
+  expect(state.trip.events.filter((item: any) => item.type === 'Counted')).toHaveLength(1);
+  await expect(row.getByRole('checkbox', { name: 'Producto B', exact: true })).toBeChecked();
+  await count.click();
+  await expect(row).toHaveCount(0);
+  expect(state.writes.map(item => item.body.quantity)).toEqual([10, 10, 2]);
 });
 
 test('surtir una partida no completa el pedido cuando otra partida sigue sin asignar', async ({ page }) => {
@@ -140,14 +251,14 @@ test('surtir una partida no completa el pedido cuando otra partida sigue sin asi
   await board(page, state);
   const row = customerRow(page, compositeCustomer);
   const stop = row.getByTestId('delivery-stop');
-  await row.getByRole('button', { name: `Registrar conteo para ${compositeCustomer}`, exact: true }).click();
-  await activeDialog(page).getByRole('button', { name: 'Guardar conteo', exact: true }).click();
-  await expect(activeDialog(page)).toHaveCount(0);
-  await stage(page, 'Confirmar carga').click();
-  await row.getByRole('button', { name: `Confirmar carga para ${compositeCustomer}`, exact: true }).click();
-  await activeDialog(page).getByRole('button', { name: 'Confirmar carga', exact: true }).click();
-  await expect(activeDialog(page)).toHaveCount(0);
-  await stage(page, 'Registrar entrega').click();
+  await expandCustomer(page, compositeCustomer);
+  await customerAction(page, compositeCustomer, 'Registrar conteo').click();
+  await expect(row).toHaveCount(0);
+  await stage(page, 'Carga').click();
+  await expandCustomer(page, compositeCustomer);
+  await customerAction(page, compositeCustomer, 'Confirmar carga').click();
+  await expect(row).toHaveCount(0);
+  await stage(page, 'Entrega').click();
   await row.getByRole('button', { name: `Registrar entrega para ${compositeCustomer}`, exact: true }).click();
   await activeDialog(page).getByRole('button', { name: 'Guardar entrega', exact: true }).click();
   await expect(activeDialog(page)).toHaveCount(0);
@@ -181,7 +292,7 @@ test('intento con entrega de cero conserva mercancía y muestra No entregado', a
 
 test('permiso de lectura oculta mutaciones y bloquea la gestión de reparto', async ({ page }) => {
   const state = deliveryFixture(); state.setPermissions(['delivery.read.own']); await board(page, state);
-  await stage(page, 'Registrar entrega').click();
+  await stage(page, 'Entrega').click();
   const row = customerRow(page, partialCustomer);
   await row.getByRole('button', { name: partialCustomer, exact: true }).click();
   await expect(partialStop(page)).toBeVisible();

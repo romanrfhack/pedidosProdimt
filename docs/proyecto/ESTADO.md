@@ -12,7 +12,9 @@ La aplicación de [PR #12](https://github.com/romanrfhack/pedidosProdimt/pull/12
 
 ## Mi reparto por etapas
 
-En el código de `/reparto`, el chofer puede filtrar los clientes de su vuelta por conteo, carga y entrega. La etapa activa muestra el nombre completo y las demás muestran RC, CC o RE. Cada etapa indica cuántos clientes tienen partidas pendientes. Las filas plegadas muestran cantidades por unidad. El botón rápido abre el diálogo de una partida o despliega las partidas para elegir. «Todas las paradas» permite consultar el detalle de clientes que ya salieron de las listas por etapa.
+El candidato local del 30 de noviembre agrega un botón por cliente en las etapas de conteo y carga. Las partidas elegibles aparecen marcadas y cada casilla permite dejar una partida pendiente. La lista muestra producto y cantidad. En «Detalle» se consultan las cantidades por etapa y se abre el registro individual para diferencias o cambios de pedido. El candidato reutiliza las operaciones vigentes de reparto y está pendiente de instalación.
+
+En la versión instalada de `/reparto`, el chofer puede filtrar los clientes de su vuelta por conteo, carga y entrega. La etapa activa muestra el nombre completo y las demás muestran RC, CC o RE. Cada etapa indica cuántos clientes tienen partidas pendientes. Las filas plegadas muestran cantidades por unidad. El botón rápido abre el diálogo de una partida o despliega las partidas para elegir. «Todas las paradas» permite consultar el detalle de clientes que ya salieron de las listas por etapa.
 
 El ajuste usa las operaciones de reparto existentes y está conservado en la fuente instalada `ccc419330104`, con 22 migraciones. La aceptación en el teléfono del repartidor continúa pendiente.
 

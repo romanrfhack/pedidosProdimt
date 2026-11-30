@@ -32,7 +32,7 @@ async function driver(page: Page, options: { pendingPrice?: boolean; credit?: bo
   } }));
   await login(page);
   await page.goto('/reparto?date=' + deliveryDate);
-  await page.getByRole('button', { name: 'Registrar entrega', exact: true }).click();
+  await page.getByRole('button', { name: 'Entrega', exact: true }).click();
   await page.getByRole('button', { name: 'Registrar entrega para Cliente Reparto Uno', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Registrar entrega', exact: true });
   return { state, dialog, previews };

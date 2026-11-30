@@ -1,5 +1,11 @@
 # Bitácora de trabajo
 
+## 30 de noviembre de 2026 — Conteo y carga por cliente en Mi reparto
+
+En `/reparto`, las partidas seleccionadas de un cliente se registran en orden, mediante los comandos vigentes. Las partidas desmarcadas siguen pendientes. Se refresca la versión de la vuelta antes del siguiente conteo planeado. Una respuesta incierta detiene el grupo y conserva la referencia de la partida en curso. El operador recupera esa partida antes de continuar con las demás. El detalle desplegable conserva las cantidades por etapa y permite ajustar una partida con motivo o reconocer un cambio de pedido.
+
+Cambio Angular sobre `bc3e6a3`, con contratos API y esquema SQL vigentes. Compilación de producción y 68 pruebas de componentes correctas. Pruebas de navegador con datos sintéticos y API simulada. Ejecución C2 con API y SQL Server reales pendiente. Candidato local, pendiente de integración e instalación.
+
 ## 22 de noviembre de 2026 — Cobranza v2 instalada
 
 El usuario ejecutó la revisión v2 y compartió `updated/completed`, fuente de aplicación CCC, releases API/frontend `collections-ccc419330104`, historia 22 con `AddDeliveryCollections` y los cuatro hashes de DLL exactos del payload. El reporte verifica salud, esquema, frontend y respaldo COPY_ONLY, preservación de entorno, columnas/tablas previas, permisos SQL, conteos, seguridad y autenticación. `database_automatically_restored=false`, `secret_values_printed=false`, `recovery_pending=false`. La instalación se acredita por el reporte del usuario; no hubo SSH independiente ni captura de pagos o recepciones desde este entorno. La aceptación funcional sigue con el usuario. [Evidencia instalada](../validation/2026-11-22-cobranza-installed.md).

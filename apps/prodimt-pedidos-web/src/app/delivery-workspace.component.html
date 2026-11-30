@@ -2,8 +2,8 @@
   <header class="delivery-heading">
     <div class="page-title"><p class="eyebrow">{{ management ? 'Coordinación de reparto' : 'Repartidor · Camioneta' }}</p><h2>{{ management ? 'Rutas y vueltas' : 'Mi reparto' }}</h2><p class="delivery-muted">Cantidades por partida y vuelta · Horarios de Ciudad de México</p></div>
     <form class="delivery-filters" (ngSubmit)="load()">
-      <label>Fecha de reparto<input type="date" name="deliveryDate" [(ngModel)]="date" [disabled]="loading || !!editor || !!recovery"></label>
-      <button type="button" class="secondary" (click)="today()" [disabled]="loading || !!editor || !!recovery">Hoy</button><button type="submit" class="primary" [disabled]="loading || !!editor || !!recovery">{{ loading ? 'Consultando…' : 'Consultar reparto' }}</button>
+      <label>Fecha de reparto<input type="date" name="deliveryDate" [(ngModel)]="date" [disabled]="loading || saving || !!editor || !!recovery"></label>
+      <button type="button" class="secondary" (click)="today()" [disabled]="loading || saving || !!editor || !!recovery">Hoy</button><button type="submit" class="primary" [disabled]="loading || saving || !!editor || !!recovery">{{ loading ? 'Consultando…' : 'Consultar reparto' }}</button>
     </form>
   </header>
 
@@ -12,7 +12,7 @@
   @if (success) { <div class="alert success" role="status">{{ success }}</div> }
   @if (preparationWarning) { <p class="delivery-notice" role="status">{{ preparationWarning }}</p> }
   @if (recovery && !editor) {
-    <section class="delivery-notice" aria-label="Operación sin confirmación"><strong>{{ recovery.title }} · Confirmación pendiente</strong><p>{{ recovery.summary }}</p><p>La referencia está conservada. Reintenta para consultar o completar el mismo registro, sin duplicarlo.</p><button type="button" class="primary" (click)="retryRecovery()" [disabled]="saving">{{ saving ? 'Comprobando…' : 'Reintentar operación' }}</button></section>
+    <section class="delivery-notice" aria-label="Operación sin confirmación"><strong>{{ recovery.title }} · Confirmación pendiente</strong><p>{{ recovery.summary }}</p><p>La referencia está conservada. Reintenta para consultar o completar el mismo registro, sin duplicarlo.</p><button type="button" class="primary" (click)="retryRecovery()" [disabled]="loading || saving">{{ saving ? 'Comprobando…' : 'Reintentar operación' }}</button></section>
   }
   @if (dashboard; as board) {
     @if (management) {
@@ -74,7 +74,7 @@
     }
 
     <section class="delivery-trip-area stack" data-testid="delivery-trip">
-      <div class="delivery-toolbar"><h3>{{ management ? 'Recorridos del día' : 'Mi ruta' }}</h3>@if (board.trips.length > 1) { <label class="delivery-trip-picker">Ruta y vuelta<select [(ngModel)]="selectedTripId" (ngModelChange)="selectTrip()" [disabled]="!!editor || !!recovery" aria-label="Ruta y vuelta">@for (item of board.trips; track item.id) { <option [value]="item.id">{{ tripLabel(item) }}</option> }</select></label> }</div>
+      <div class="delivery-toolbar"><h3>{{ management ? 'Recorridos del día' : 'Mi ruta' }}</h3>@if (board.trips.length > 1) { <label class="delivery-trip-picker">Ruta y vuelta<select [(ngModel)]="selectedTripId" (ngModelChange)="selectTrip()" [disabled]="saving || !!editor || !!recovery" aria-label="Ruta y vuelta">@for (item of board.trips; track item.id) { <option [value]="item.id">{{ tripLabel(item) }}</option> }</select></label> }</div>
       @if (trip; as current) {
         @if (access.has('operations.collections.work')) {
           <app-delivery-collections [tripId]="current.id" [tripLabel]="tripLabel(current)" [management]="management" [blocked]="!!editor || saving || loading"></app-delivery-collections>
@@ -83,12 +83,12 @@
         <div class="delivery-toolbar">
           <div class="delivery-actions" [class.driver-trip-navigation]="!management">
             <button type="button" class="secondary" [class.selected]="!showHistory && !showAllCustomers"
-              [attr.aria-pressed]="!showHistory && !showAllCustomers" (click)="showStops()">Paradas</button>
+              [attr.aria-pressed]="!showHistory && !showAllCustomers" [disabled]="saving" (click)="showStops()">Paradas</button>
             <button type="button" class="secondary" [class.selected]="showHistory"
-              [attr.aria-pressed]="showHistory" (click)="showHistory = true">Bitácora</button>
+              [attr.aria-pressed]="showHistory" [disabled]="saving" (click)="showHistory = true">Bitácora</button>
             @if (!management && !closed && stops.length) {
               <button type="button" class="secondary" [class.selected]="!showHistory && showAllCustomers"
-                [attr.aria-pressed]="!showHistory && showAllCustomers" (click)="showCustomerList()">Todas las paradas</button>
+                [attr.aria-pressed]="!showHistory && showAllCustomers" [disabled]="saving" (click)="showCustomerList()">Todas las paradas</button>
             }
           </div>
           @if (canOperate) {
@@ -119,7 +119,7 @@
                     @let active = driverStage === stage.id;
                     <button type="button" class="driver-stage" [class.active]="active" [attr.aria-pressed]="active"
                       [attr.aria-label]="stage.label" [attr.aria-description]="customers.stages[stage.id].length + ' clientes pendientes'"
-                      (click)="selectDriverStage(stage.id)">
+                      [disabled]="saving" (click)="selectDriverStage(stage.id)">
                       <span>{{ active ? stage.label : stage.short }}</span>
                       <span class="driver-stage-count">{{ customers.stages[stage.id].length }}</span>
                     </button>
@@ -131,20 +131,21 @@
               <div class="driver-customers">
                 @for (customer of customers.visible; track customer.id) {
                   @let expanded = expandedCustomerId === customer.id;
+                  @let quickAction = !compactDriverStage && canOperate && customer.lines.length > 0;
                   <article class="driver-customer" data-testid="delivery-customer">
-                    <div class="driver-customer-row">
+                    <div class="driver-customer-row" [class.driver-customer-row-compact]="!quickAction">
                       <button type="button" class="driver-customer-name" [attr.aria-label]="customer.name"
                         [attr.aria-expanded]="expanded" [attr.aria-controls]="'driver-customer-' + customer.id"
-                        (click)="expandedCustomerId = expanded ? null : customer.id">
+                        [disabled]="saving" (click)="expandedCustomerId = expanded ? null : customer.id">
                         <span class="driver-chevron" aria-hidden="true"></span>
                         <strong>{{ customer.name }}</strong>
                       </button>
                       @if (customer.summary) {
                         <span class="driver-amount">{{ customer.summary }}</span>
                       }
-                      @if (canOperate && customer.lines.length) {
+                      @if (quickAction) {
                         <button type="button" class="driver-quick-action" [disabled]="loading || saving"
-                          [attr.aria-label]="driverStageLabel + ' para ' + customer.name"
+                          [attr.aria-label]="driverActionLabel + ' para ' + customer.name"
                         [attr.aria-description]="customer.lines.length > 1 ? 'Elegir entre ' + customer.lines.length + ' partidas' : null"
                           [attr.aria-expanded]="customer.lines.length > 1 ? expanded : null"
                           [attr.aria-controls]="customer.lines.length > 1 ? 'driver-customer-' + customer.id : null"
@@ -156,8 +157,12 @@
                     <div [id]="'driver-customer-' + customer.id" [hidden]="!expanded">
                       @if (expanded) {
                         <div class="driver-customer-detail">
-                          @for (stop of customer.stops; track stop.orderId) {
-                            <ng-container [ngTemplateOutlet]="stopDetail" [ngTemplateOutletContext]="{ $implicit: stop }" />
+                          @if (compactDriverStage) {
+                            <ng-container [ngTemplateOutlet]="driverBatchDetail" [ngTemplateOutletContext]="{ $implicit: customer }" />
+                          } @else {
+                            @for (stop of customer.stops; track stop.orderId) {
+                              <ng-container [ngTemplateOutlet]="stopDetail" [ngTemplateOutletContext]="{ $implicit: stop }" />
+                            }
                           }
                         </div>
                       }
@@ -176,6 +181,76 @@
     </section>
   }
 </section>
+
+<ng-template #driverBatchDetail let-customer>
+  <div class="driver-batch">
+    <div class="driver-batch-list">
+      @for (item of customer.lines; track driverLineKey(item)) {
+        @let product = item.assignment?.productName ?? item.line?.productName;
+        @let unit = unitLabel(item.assignment?.unitCode ?? item.line?.unitCode);
+        @let requiresReview = driverLineNeedsReview(item);
+        @let orderNumber = item.assignment?.sequenceNumber ?? item.order?.sequenceNumber;
+        @let lineLabel = customer.stops.length > 1 ? product + ', pedido ' + orderNumber : product;
+        <div class="driver-batch-line" [attr.data-testid]="item.assignment ? 'delivery-line' : 'delivery-planned-line'">
+          <label class="driver-batch-row">
+            @if (canOperate) {
+              <input #selection type="checkbox" [attr.aria-label]="lineLabel" [checked]="driverLineSelected(item)"
+                [disabled]="loading || saving || requiresReview" (change)="toggleDriverLine(item, selection.checked)">
+            }
+            <span class="driver-batch-product">
+              <strong>{{ product }}</strong>
+              @if (customer.stops.length > 1) { <small>Pedido #{{ orderNumber }}</small> }
+              @if (requiresReview) { <small>Requiere revisión</small> }
+            </span>
+            <span class="driver-batch-quantity">{{ quantity(driverLineQuantity(item)) }} {{ unit }}</span>
+          </label>
+          <details class="driver-batch-detail">
+            <summary [attr.aria-label]="'Detalle de ' + lineLabel">Detalle</summary>
+            <div class="driver-batch-detail-body">
+              @if (item.assignment; as assignment) {
+                @if (assignment.hasOrderChanges) { <p class="delivery-notice">El pedido cambió después de la asignación. Revisa la cantidad vigente antes de continuar.</p> }
+                <ng-container [ngTemplateOutlet]="lineQuantities" [ngTemplateOutletContext]="{ $implicit: assignment }" />
+              } @else {
+                @if (item.line; as line) {
+                  <dl class="delivery-quantities">
+                    <div><dt>Pedido vigente</dt><dd>{{ quantity(line.requestedQuantity) }} {{ unit }}</dd></div>
+                    <div><dt>Disponible para contar</dt><dd>{{ quantity(line.availableQuantity) }} {{ unit }}</dd></div>
+                  </dl>
+                }
+              }
+              @if (canOperate) {
+                <button type="button" class="secondary" [disabled]="loading || saving"
+                  (click)="open(item.kind, item.assignment, item.order, item.line)">{{ requiresReview ? 'Revisar partida' : 'Ajustar cantidad' }}</button>
+              }
+            </div>
+          </details>
+        </div>
+      }
+    </div>
+    @if (canOperate) {
+      @let selected = selectedDriverLineCount(customer);
+      <div class="driver-batch-actions">
+        <button type="button" class="primary" [disabled]="loading || saving || !selected"
+          [attr.aria-label]="driverActionLabel + ' para ' + customer.name"
+          [attr.aria-description]="selected + (selected === 1 ? ' partida seleccionada' : ' partidas seleccionadas')"
+          (click)="saveDriverBatch(customer)">
+          {{ saving ? 'Guardando…' : driverActionLabel }} <span class="driver-batch-count" aria-hidden="true">{{ selected }}</span>
+        </button>
+      </div>
+    }
+  </div>
+</ng-template>
+
+<ng-template #lineQuantities let-line>
+  <dl class="delivery-quantities">
+    <div><dt>Pedido vigente</dt><dd>{{ quantity(line.requestedQuantity) }} {{ unitLabel(line.unitCode) }}</dd></div>
+    <div><dt>Asignado a esta vuelta</dt><dd>{{ quantity(line.assignedQuantity - line.releasedQuantity) }} {{ unitLabel(line.unitCode) }}</dd></div>
+    <div><dt>Contado</dt><dd>{{ quantity(line.countedQuantity) }} {{ unitLabel(line.unitCode) }}</dd></div>
+    <div><dt>Cargado</dt><dd>{{ quantity(line.loadedQuantity) }} {{ unitLabel(line.unitCode) }}</dd></div>
+    <div><dt>Entregado en esta vuelta</dt><dd>{{ quantity(line.deliveredQuantity) }} {{ unitLabel(line.unitCode) }}</dd></div>
+    <div><dt>Pendiente del pedido</dt><dd>{{ quantity(line.pendingQuantity) }} {{ unitLabel(line.unitCode) }}</dd></div>
+  </dl>
+</ng-template>
 
 <ng-template #stopDetail let-stop>
   <article class="delivery-stop" data-testid="delivery-stop" [class.delivery-complete]="stopStatus(stop) === 'Entregado completo'" [class.delivery-partial]="stopStatus(stop) === 'Entrega parcial' || stopStatus(stop) === 'Incidencia por aclarar' || stopStatus(stop) === 'No entregado' || stopStatus(stop) === 'Mi parte entregada; pedido con pendientes'">
@@ -199,7 +274,7 @@
     @for (line of stop.assignments; track line.id) {
       <section class="delivery-line" data-testid="delivery-line"><div class="delivery-toolbar"><strong>{{ line.productName }}</strong><span class="delivery-state">{{ status(line) }}</span></div>
         @if (line.hasOrderChanges) { <div class="delivery-notice">El pedido cambió después de la asignación. Revisa la cantidad vigente antes de continuar.</div> }
-        <dl class="delivery-quantities"><div><dt>Pedido vigente</dt><dd>{{ quantity(line.requestedQuantity) }} {{ unitLabel(line.unitCode) }}</dd></div><div><dt>Asignado a esta vuelta</dt><dd>{{ quantity(line.assignedQuantity - line.releasedQuantity) }} {{ unitLabel(line.unitCode) }}</dd></div><div><dt>Contado</dt><dd>{{ quantity(line.countedQuantity) }} {{ unitLabel(line.unitCode) }}</dd></div><div><dt>Cargado</dt><dd>{{ quantity(line.loadedQuantity) }} {{ unitLabel(line.unitCode) }}</dd></div><div><dt>Entregado en esta vuelta</dt><dd>{{ quantity(line.deliveredQuantity) }} {{ unitLabel(line.unitCode) }}</dd></div><div><dt>Pendiente del pedido</dt><dd>{{ quantity(line.pendingQuantity) }} {{ unitLabel(line.unitCode) }}</dd></div></dl>
+        <ng-container [ngTemplateOutlet]="lineQuantities" [ngTemplateOutletContext]="{ $implicit: line }" />
         @if (line.custodyQuantity > 0) { <div class="delivery-custody">Bajo custodia: <strong>{{ quantity(line.custodyQuantity) }} {{ unitLabel(line.unitCode) }}</strong></div> }
         @if (line.returnedQuantity > 0 || line.transferredOutQuantity > 0 || line.transferredInQuantity > 0) { <small>Devuelto {{ quantity(line.returnedQuantity) }} · Transferido a otra vuelta {{ quantity(line.transferredOutQuantity) }} · Recibido {{ quantity(line.transferredInQuantity) }} {{ unitLabel(line.unitCode) }}</small> }
         <div class="delivery-actions">

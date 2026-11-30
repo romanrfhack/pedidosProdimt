@@ -49,6 +49,13 @@ interface DriverCustomer {
   summary: string;
 }
 
+interface DriverBatch {
+  stage: 'count' | 'load';
+  trip: DeliveryTrip;
+  lines: DriverStageLine[];
+  saved: number;
+}
+
 @Component({
   selector: 'app-delivery-workspace', imports: [FormsModule, NgTemplateOutlet, RouterLink, AdminOrderingSchedulesComponent, DeliveryRouteCustomersComponent, DeliveryCollectionsComponent],
   templateUrl: './delivery-workspace.component.html',
@@ -78,9 +85,9 @@ export class DeliveryWorkspaceComponent {
   protected selectedStopId: string | null = null;
   protected showHistory = false;
   protected readonly driverStages = [
-    { id: 'count', label: 'Registrar conteo', short: 'RC' },
-    { id: 'load', label: 'Confirmar carga', short: 'CC' },
-    { id: 'deliver', label: 'Registrar entrega', short: 'RE' }
+    { id: 'count', label: 'Conteo', action: 'Registrar conteo', short: 'RC' },
+    { id: 'load', label: 'Carga', action: 'Confirmar carga', short: 'CC' },
+    { id: 'deliver', label: 'Entrega', action: 'Registrar entrega', short: 'RE' }
   ] as const;
   protected driverStage: DeliveryStage = 'count';
   protected showAllCustomers = false;
@@ -93,6 +100,8 @@ export class DeliveryWorkspaceComponent {
   protected editor: DeliveryEditor | null = null;
   protected recovery: DeliveryPendingCommand | null = null;
   protected storageError: string | null = null;
+  private readonly excludedDriverLines = new Set<string>();
+  private driverBatch: DriverBatch | null = null;
   protected get routeSettingsBusy(): boolean { return !!(this.routeSchedule?.isSaving || this.routeCustomers?.isSaving); }
   private get routeSettingsDirty(): boolean { return !!(this.routeSchedule?.hasRouteDraft || this.routeCustomers?.hasDrafts); }
   private read: Subscription | null = null;
@@ -223,21 +232,51 @@ export class DeliveryWorkspaceComponent {
     return { stages, visible: this.showAllCustomers || this.closed ? [...customers.values()] : stages[this.driverStage] };
   }
 
-  protected get driverStageLabel(): string {
-    return this.driverStages.find(stage => stage.id === this.driverStage)!.label;
+  protected get driverActionLabel(): string {
+    return this.driverStages.find(stage => stage.id === this.driverStage)!.action;
+  }
+
+  protected get compactDriverStage(): boolean {
+    return !this.showAllCustomers && !this.closed && this.driverStage !== 'deliver';
+  }
+
+  protected driverLineKey({ kind, assignment, line }: DriverStageLine): string {
+    return `${kind}:${assignment?.id ?? line?.orderLineId}`;
+  }
+
+  protected driverLineQuantity({ kind, assignment, line }: DriverStageLine): number {
+    if (!assignment) return line?.availableQuantity ?? 0;
+    const reserved = assignment.assignedQuantity - assignment.releasedQuantity;
+    if (kind === 'count') return reserved;
+    if (kind === 'load') return Math.min(assignment.countedQuantity ?? 0, reserved);
+    return assignment.custodyQuantity;
+  }
+
+  protected driverLineNeedsReview(item: DriverStageLine): boolean {
+    if (item.kind === 'planned-count') return item.line?.availableQuantity !== item.line?.requestedQuantity;
+    return !!item.assignment?.hasOrderChanges
+      || item.kind === 'load' && item.assignment?.countedQuantity !== this.driverLineQuantity(item);
+  }
+
+  protected driverLineSelected(item: DriverStageLine): boolean {
+    return !this.driverLineNeedsReview(item) && !this.excludedDriverLines.has(this.driverLineKey(item));
+  }
+
+  protected toggleDriverLine(item: DriverStageLine, selected: boolean): void {
+    const key = this.driverLineKey(item);
+    if (selected) this.excludedDriverLines.delete(key);
+    else this.excludedDriverLines.add(key);
+  }
+
+  protected selectedDriverLineCount(customer: DriverCustomer): number {
+    return customer.lines.filter(item => this.driverLineSelected(item)).length;
   }
 
   private driverQuantitySummary(lines: DriverStageLine[]): string {
     const amounts = new Map<string, number>();
-    for (const { kind, assignment, line } of lines) {
-      const unit = unitLabel(assignment?.unitCode ?? line?.unitCode);
-      let amount = line?.availableQuantity ?? 0;
-      if (assignment) {
-        const reserved = assignment.assignedQuantity - assignment.releasedQuantity;
-        amount = kind === 'count' ? reserved : kind === 'load'
-          ? Math.min(assignment.countedQuantity ?? 0, reserved) : assignment.custodyQuantity;
-      }
-      amounts.set(unit, (amounts.get(unit) ?? 0) + amount);
+    for (const item of lines) {
+      const unit = unitLabel(item.assignment?.unitCode ?? item.line?.unitCode);
+      amounts.set(unit, (amounts.get(unit) ?? 0) + this.driverLineQuantity(item));
     }
     return [...amounts].map(([unit, amount]) => `${this.quantity(amount)} ${unit}`).join(' · ');
   }
@@ -267,6 +306,71 @@ export class DeliveryWorkspaceComponent {
       this.expandedCustomerId = customer.id;
     }
   }
+
+  protected saveDriverBatch(customer: DriverCustomer): void {
+    const trip = this.trip;
+    const stage = this.driverStage;
+    if (!trip || this.management || !this.compactDriverStage || stage === 'deliver' || !this.canOperate
+        || this.loading || this.saving || this.editor || !this.access.userId()) return;
+    const lines = customer.lines.filter(item => this.driverLineSelected(item));
+    if (!lines.length) return;
+
+    this.success = null;
+    this.driverBatch = { stage, trip, lines, saved: 0 };
+    this.sendDriverLine(this.driverBatch);
+  }
+
+  private sendDriverLine(batch: DriverBatch): void {
+    const item = batch.lines[batch.saved];
+    const quantity = this.driverLineQuantity(item);
+    const request = this.stageRequest(item, batch.trip, { quantity });
+    if (!request) {
+      this.finishDriverBatch(batch, 'No se pudo preparar la partida. Revisa el reparto.');
+      return;
+    }
+    const operationId = crypto.randomUUID();
+    const { assignment, line, order } = item;
+    this.execute({ operationId, path: request.path, method: 'POST', body: { operationId, ...request.fields },
+      title: batch.stage === 'count' ? 'Registrar conteo' : 'Confirmar carga', management: false, tripId: batch.trip.id,
+      summary: [batch.trip.date, this.tripLabel(batch.trip), assignment?.customerName ?? order?.customerName,
+        assignment?.productName ?? line?.productName, `${this.quantity(quantity)} ${unitLabel(assignment?.unitCode ?? line?.unitCode)}`].join(' · ')
+    }, true);
+  }
+
+  private advanceDriverBatch(batch: DriverBatch): void {
+    batch.saved++;
+    if (batch.saved === batch.lines.length) {
+      this.finishDriverBatch(batch);
+      return;
+    }
+    if (batch.lines[batch.saved].kind !== 'planned-count') {
+      this.sendDriverLine(batch);
+      return;
+    }
+
+    // Cada registro modifica la versión de la vuelta. La partida conserva la versión del pedido revisado.
+    this.saving = true;
+    this.write = this.api.getTrip(batch.trip.id, false).pipe(timeout(15_000)).subscribe({
+      next: trip => {
+        this.saving = false;
+        batch.trip = trip;
+        this.sendDriverLine(batch);
+      },
+      error: error => this.finishDriverBatch(batch, this.errorMessage(error, 'No se pudo consultar la vuelta para continuar el conteo.'))
+    });
+  }
+
+  private finishDriverBatch(batch: DriverBatch, message?: string): void {
+    this.driverBatch = null;
+    this.saving = false;
+    if (batch.saved) {
+      this.success = message ? `Partidas guardadas: ${batch.saved} de ${batch.lines.length}.`
+        : `${batch.stage === 'count' ? 'Conteo registrado' : 'Carga confirmada'} · ${batch.saved} ${batch.saved === 1 ? 'partida' : 'partidas'}.`;
+    }
+    if (!this.recovery) this.load(true);
+    if (message) this.error = message;
+    this.detector.detectChanges();
+  }
   protected get pendingOrders(): DeliveryOrder[] {
     const plannedLines = new Set((this.dashboard?.trips ?? []).flatMap(trip =>
       (trip.plannedOrders ?? []).flatMap(order => order.lines.map(line => line.orderLineId))));
@@ -294,6 +398,7 @@ export class DeliveryWorkspaceComponent {
     this.expandedCustomerId = null;
     this.showAllCustomers = false;
     this.driverStage = 'count';
+    this.excludedDriverLines.clear();
   }
   protected quantity(value: number | null): string { return value === null ? '—' : new Intl.NumberFormat('es-MX', { maximumFractionDigits: 3 }).format(value); }
   protected tripLabel(trip: DeliveryTrip): string {
@@ -537,6 +642,25 @@ export class DeliveryWorkspaceComponent {
     this.execute(editor.command, firstAttempt);
   }
 
+  private stageRequest(
+    { kind, assignment, order, line }: Pick<DeliveryEditor, 'kind' | 'assignment' | 'order' | 'line'>,
+    trip: DeliveryTrip | null,
+    { quantity, reason, notes, remainderDisposition, acknowledgeOrderChange = false }: Pick<DeliveryEditor, 'quantity'>
+      & Partial<Pick<DeliveryEditor, 'reason' | 'notes' | 'remainderDisposition' | 'acknowledgeOrderChange'>>
+  ): { path: string; fields: Record<string, unknown> } | null {
+    const capture = { quantity, reason: reason?.trim() || null, notes: notes?.trim() || null };
+    if (assignment) {
+      return { path: `${this.deliveryPath}/assignments/${assignment.id}/${kind}`, fields: {
+        ...capture, expectedVersion: assignment.version, expectedOrderVersion: assignment.currentOrderVersion,
+        remainderDisposition: remainderDisposition || null, acknowledgeOrderChange
+      } };
+    }
+    if (!trip || !order || !line) return null;
+    return { path: `${this.deliveryPath}/trips/${trip.id}/planned-count`, fields: {
+      ...capture, orderId: order.orderId, orderLineId: line.orderLineId, expectedOrderVersion: order.orderVersion, expectedTripVersion: trip.version
+    } };
+  }
+
   private command(editor: DeliveryEditor): DeliveryPendingCommand | null {
     editor.error = null;
     if (this.quantityRequired && (editor.quantity === null || !Number.isFinite(editor.quantity) || editor.quantity < 0)) { editor.error = 'Captura una cantidad válida, igual o mayor que cero.'; return null; }
@@ -551,10 +675,10 @@ export class DeliveryWorkspaceComponent {
     const trip = this.trip;
     let path = '', method: 'POST' | 'PUT' = 'POST', fields: Record<string, unknown> = {};
     const assignment = editor.assignment;
-    if (['count', 'load', 'deliver', 'return'].includes(editor.kind) && assignment) {
-      path = `${this.deliveryPath}/assignments/${assignment.id}/${editor.kind}`;
-      fields = { expectedVersion: assignment.version, expectedOrderVersion: assignment.currentOrderVersion, quantity: editor.quantity,
-        reason: editor.reason.trim() || null, notes: editor.notes.trim() || null, remainderDisposition: editor.remainderDisposition || null, acknowledgeOrderChange: editor.acknowledgeOrderChange };
+    if (['count', 'planned-count', 'load', 'deliver', 'return'].includes(editor.kind)) {
+      const request = this.stageRequest(editor, trip, editor);
+      if (!request) { editor.error = 'No se pudo preparar la operación. Actualiza el reparto.'; return null; }
+      ({ path, fields } = request);
       if (editor.kind === 'deliver' && this.collectionEnabled) {
         const preview = editor.collectionPreview;
         if (!preview || editor.collectionLoading || editor.collectionError) { editor.error = 'Consulta el saldo del cliente antes de guardar la entrega.'; return null; }
@@ -565,10 +689,6 @@ export class DeliveryWorkspaceComponent {
           fields['collectionVersion'] = preview.version;
         }
       }
-    } else if (editor.kind === 'planned-count' && trip && editor.order && editor.line) {
-      path = `${this.deliveryPath}/trips/${trip.id}/planned-count`;
-      fields = { orderId: editor.order.orderId, orderLineId: editor.line.orderLineId, expectedOrderVersion: editor.order.orderVersion,
-        expectedTripVersion: trip.version, quantity: editor.quantity, reason: editor.reason.trim() || null, notes: editor.notes.trim() || null };
     } else if (editor.kind === 'route') {
       if (!editor.routeCode.trim() || !editor.routeName.trim()) { editor.error = 'Indica el código y el nombre de la ruta.'; return null; }
       path = '/api/admin/delivery/routes'; fields = { code: editor.routeCode.trim(), name: editor.routeName.trim(), defaultDriverUserId: editor.driverUserId || null, expectedVersion: editor.route?.version ?? null, isActive: editor.isActive };
@@ -613,26 +733,32 @@ export class DeliveryWorkspaceComponent {
   private execute(command: DeliveryPendingCommand, firstAttempt = false): void {
     const user = this.access.userId();
     if (!user || this.saving) return;
+    const batch = this.driverBatch;
     try { this.api.remember(user, command); }
     catch (error) {
-      if (this.editor) this.editor.error = error instanceof Error ? error.message : 'No se pudo conservar la referencia de esta operación en el navegador.';
+      const message = error instanceof Error ? error.message : 'No se pudo conservar la referencia de esta operación en el navegador.';
+      if (this.editor) this.editor.error = message;
       try { this.recovery = this.api.pending(user); } catch { this.storageError = 'No se pudo comprobar la referencia guardada.'; }
+      if (batch) this.finishDriverBatch(batch, message);
       return;
     }
     this.saving = true; this.error = null;
     if (this.editor) { this.editor.locked = true; this.editor.error = null; }
-    this.write = this.api.execute(command).subscribe({
+    const write = this.api.execute(command);
+    this.write = (batch ? write.pipe(timeout(15_000)) : write).subscribe({
       next: result => {
         try { this.api.clear(user, command); this.recovery = this.api.pending(user); }
         catch {
           this.saving = false;
           this.recovery = command;
           const message = 'El resultado fue recibido, pero la referencia sigue guardada. Reintenta para comprobarlo antes de registrar otra entrega.';
+          if (batch) { this.finishDriverBatch(batch, message); return; }
           if (this.editor) this.editor.error = message; else this.error = message;
           this.detector.detectChanges();
           return;
         }
         this.saving = false;
+        if (batch) { this.advanceDriverBatch(batch); return; }
         this.cancelCollectionPreview(); this.dialog?.nativeElement.close(); this.editor = null;
         this.success = result.replayed ? 'Operación recuperada sin duplicar registros.' : 'Registro guardado. La hora y el responsable quedaron en la bitácora.';
         this.load(true, command.path === '/api/admin/delivery/routes' || command.path === '/api/admin/delivery/routes/day-driver');
@@ -643,7 +769,8 @@ export class DeliveryWorkspaceComponent {
         const financial = Object.hasOwn(command.body, 'collectedAmount');
         const confirmedRejection = error instanceof HttpErrorResponse && (financial
           ? error.status === 409 && error.error?.retrySameOperation === false || firstAttempt && [400, 403, 404].includes(error.status)
-          : error.status >= 400 && error.status < 500);
+          : error.error?.retrySameOperation !== true
+            && (batch ? [400, 401, 403, 404, 409].includes(error.status) : error.status >= 400 && error.status < 500));
         const message = confirmedRejection ? this.errorMessage(error, 'No se pudo guardar el registro.')
           : 'No se recibió confirmación del servidor. Conservamos la captura y su referencia; reintenta la misma operación para comprobar el resultado.';
         if (confirmedRejection) {
@@ -651,12 +778,13 @@ export class DeliveryWorkspaceComponent {
           catch { this.recovery = command; this.storageError = 'No se pudo retirar la referencia guardada. Conserva este navegador para revisar el resultado.'; }
           if (this.editor) { this.editor.locked = false; this.editor.command = null; this.editor.operationId = crypto.randomUUID(); this.editor.conflict = error.status === 409; }
         } else this.recovery = command;
+        if (batch) { this.finishDriverBatch(batch, message); return; }
         if (this.editor) this.editor.error = message; else this.error = message;
         this.detector.detectChanges();
       }
     });
   }
-  protected retryRecovery(): void { if (this.recovery && !this.saving) this.execute(this.recovery); }
+  protected retryRecovery(): void { if (this.recovery && !this.saving && !this.loading) this.execute(this.recovery); }
   protected reviewConflict(): void {
     const editor = this.editor;
     if (!editor?.conflict || this.loading) return;

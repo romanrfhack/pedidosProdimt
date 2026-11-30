@@ -95,22 +95,28 @@ test('pedido 50, primera carga 25, entrega 20, pendiente 30, custodia 5 y dispon
   const customer = page.getByRole('button', { name: scene.delivery.customerName, exact: true });
   const row = page.getByTestId('delivery-customer').filter({ has: customer });
   const stop = row.getByTestId('delivery-stop');
-  const advance = async (label: string) => {
+  const selectStage = async (label: string) => {
     const stageButton = page.getByRole('button', { name: label, exact: true });
     await expect(stageButton).toBeEnabled();
     await stageButton.click();
-    await row.getByRole('button', { name: `${label} para ${scene.delivery.customerName}`, exact: true }).click();
   };
-  await advance('Registrar conteo');
-  let dialog = page.getByRole('dialog', { name: 'Registrar conteo', exact: true });
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByLabel('Cantidad (kg)', { exact: true })).toHaveValue('25');
-  await dialog.getByRole('button', { name: 'Guardar conteo', exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-  await advance('Confirmar carga'); dialog = page.getByRole('dialog');
-  await expect(dialog.getByLabel('Cantidad (kg)', { exact: true })).toHaveValue('25');
-  await dialog.getByRole('button', { name: 'Confirmar carga', exact: true }).click(); await expect(dialog).toHaveCount(0);
-  await advance('Registrar entrega'); dialog = page.getByRole('dialog');
+  const stageAction = (label: string) => row.getByRole('button', { name: `${label} para ${scene.delivery.customerName}`, exact: true });
+  for (const [stageLabel, action, operation] of [['Conteo', 'Registrar conteo', 'count'], ['Carga', 'Confirmar carga', 'load']]) {
+    await selectStage(stageLabel);
+    await customer.click();
+    await expect(row.getByRole('checkbox')).toBeChecked();
+    await expect(row.getByTestId('delivery-line')).toContainText('25 kg');
+    const recorded = page.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === `/api/delivery/assignments/${scene.assignmentId}/${operation}`);
+    await stageAction(action).click();
+    const result = await recorded;
+    expect(result.status()).toBe(200);
+    expect(result.request().postDataJSON().quantity).toBe(25);
+    await expect(row).toHaveCount(0);
+  }
+  await selectStage('Entrega');
+  await stageAction('Registrar entrega').click();
+  const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Cantidad (kg)', { exact: true }).fill('20');
   await dialog.getByLabel('Motivo de la diferencia', { exact: true }).fill('Recepción parcial sintética C2');
   await dialog.getByRole('combobox', { name: 'Producto cargado que no se entregó', exact: true }).selectOption('in-vehicle');
@@ -128,7 +134,7 @@ test('pedido 50, primera carga 25, entrega 20, pendiente 30, custodia 5 y dispon
   for (const type of ['Counted', 'Loaded', 'Delivered']) expect(trip.events.filter(x => x.type === type)).toHaveLength(1);
   await page.goto('/admin/login'); // Re-enter through the existing SPA entry and real session.
   await expect(page.getByTestId('delivery-page')).toBeVisible();
-  await page.getByRole('button', { name: 'Registrar entrega', exact: true }).click();
+  await selectStage('Entrega');
   await customer.click();
   await expect(stop.locator('.delivery-custody')).toContainText('5 kg');
 });
