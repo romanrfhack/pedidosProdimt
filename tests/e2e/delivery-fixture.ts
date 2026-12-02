@@ -128,6 +128,9 @@ export function deliveryFixture() {
         const item = { ...trip, id: `51000000-0000-0000-0000-${String(dashboard.trips.length + 1).padStart(12, '0')}`,
           tripNumber: body.tripNumber, driverUserId: body.driverUserId || driverId, version: 1, assignments: [], events: [] };
         dashboard.trips.push(item); result.id = item.id; result.version = 1;
+      } else if (action === 'depart') {
+        const item = dashboard.trips.find((candidate: any) => candidate.id === parts.at(-2));
+        item.departedAt = `${deliveryDate}T14:00:00Z`; result.id = item.id; result.version = ++item.version;
       } else if (action === 'close') {
         const item = dashboard.trips.find((item: any) => item.id === parts.at(-2)); item.status = 'Closed'; item.closedAt = `${deliveryDate}T18:00:00Z`; result.id = item.id; result.version = ++item.version;
       } else if (action === 'routes') {

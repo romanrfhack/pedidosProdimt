@@ -1,5 +1,11 @@
 # Bitácora de trabajo
 
+## 2 de diciembre de 2026 — Entrega por cliente y ubicaciones
+
+Mi reparto enfoca las paradas pendientes al iniciar el recorrido. El catálogo registra varios enlaces de Google Maps por cliente y el chofer abre el destino desde su parada. La confirmación de todas las partidas reutiliza las validaciones de existencias y cambios del pedido. Registra un motivo si hay diferencias y toma un único importe por parada para contraentrega.
+
+El candidato agrega una migración a la ficha existente, conserva los enlaces previos y mantiene el historial de instrucciones. Las pruebas cubren el rechazo de una partida obsoleta con reversión de todo el registro, el reintento sin duplicar efectivo, la autorización por vuelta y la visibilidad del enlace con cero, uno o varios destinos. [Estado de la entrega](ESTADO.md#entrega-y-cobranza-por-parada).
+
 ## 30 de noviembre de 2026 — Conteo y carga por cliente en Mi reparto
 
 En `/reparto`, las partidas seleccionadas de un cliente se registran en orden, mediante los comandos vigentes. Las partidas desmarcadas siguen pendientes. Se refresca la versión de la vuelta antes del siguiente conteo planeado. Una respuesta incierta detiene el grupo y conserva la referencia de la partida en curso. El operador recupera esa partida antes de continuar con las demás. El detalle desplegable conserva las cantidades por etapa y permite ajustar una partida con motivo o reconocer un cambio de pedido.

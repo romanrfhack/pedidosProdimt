@@ -216,3 +216,40 @@ test('configuración por cliente permite revisar y reordenar en móvil sin desbo
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: test.info().outputPath('customer-configuration-mobile.png'), fullPage: true });
 });
+
+test('la ficha guarda varias ubicaciones de entrega con su versión', async ({ page }) => {
+  await mockProfile(page);
+  const locationsUrl = `**/api/admin/customers/${customerId}/delivery-locations`;
+  const primary = { name: 'Principal', mapsUrl: 'https://maps.app.goo.gl/principal', address: 'Entrada principal' };
+  const alternate = { name: 'Sucursal', mapsUrl: 'https://maps.app.goo.gl/sucursal', address: 'Acceso lateral' };
+  let version = 3;
+  let locations = [primary];
+  const writes: any[] = [];
+  await page.route(locationsUrl, route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { version, locations } });
+    const body = route.request().postDataJSON();
+    writes.push(body);
+    locations = body.locations;
+    return route.fulfill({ json: { id: customerId, version: ++version, replayed: false } });
+  });
+
+  await openConfiguration(page);
+  const card = page.locator('[data-customer-id="' + customerId + '"]');
+  await card.getByRole('button', { name: 'Editar datos y entrega' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Editar cliente' });
+  await dialog.getByText('Ubicaciones de entrega', { exact: true }).click();
+  await expect(dialog.getByLabel('Enlace de Google Maps')).toHaveValue(primary.mapsUrl);
+  await dialog.getByRole('button', { name: 'Agregar ubicación' }).click();
+  await dialog.getByPlaceholder('Ej. Sucursal Centro').fill(alternate.name);
+  await dialog.getByLabel('Enlace de Google Maps').last().fill(alternate.mapsUrl);
+  await dialog.getByLabel('Dirección o referencia').last().fill(alternate.address);
+  await dialog.getByRole('button', { name: 'Guardar ubicaciones' }).click();
+  await expect(dialog.getByText('Ubicaciones guardadas.')).toBeVisible();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({ expectedVersion: 3, locations: [primary, alternate] });
+
+  await dialog.getByRole('button', { name: 'Cerrar', exact: true }).click();
+  await card.getByRole('button', { name: 'Editar datos y entrega' }).click();
+  await dialog.getByText('Ubicaciones de entrega', { exact: true }).click();
+  await expect(dialog.getByLabel('Enlace de Google Maps').last()).toHaveValue(alternate.mapsUrl);
+});

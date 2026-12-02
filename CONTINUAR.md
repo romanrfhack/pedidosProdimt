@@ -1,5 +1,9 @@
 # Continuar PRODIMT
 
+## Entrega y cobranza por parada
+
+Actualización de entrega y cobranza por parada sobre `4bb9b17b9734`. Al confirmar la salida, Mi reparto muestra las paradas pendientes. El cliente puede tener una ubicación principal y puntos adicionales. La entrega por cliente guarda todos los productos de la parada y, cuando aplica, el importe recibido en una sola transacción. La migración aditiva 22→23 agrega `AdditionalLocationsJson` a la ficha de ubicación existente. [Operación y validación](docs/proyecto/ESTADO.md#entrega-y-cobranza-por-parada). El despliegue se acredita con el reporte del VPS y la verificación de la migración 23.
+
 ## Cobranza de reparto y Mostrador
 
 **Instalación confirmada por el reporte del usuario del 22 de noviembre de 2026.** Resultado `updated/completed`, fuente de aplicación `ccc4193301043ec1935fb575d516319598fe94d0`, instalador `collections-preservation-v2`, backend/frontend `collections-ccc419330104` y **22 migraciones**, última `20261122201338_AddDeliveryCollections`. Los cuatro hashes DLL coinciden con el payload publicado. Salud, esquema, frontend, respaldo y preservación de configuración/datos/seguridad verificados; `recovery_pending=false`. [Evidencia de instalación](docs/validation/2026-11-22-cobranza-installed.md). Falta aceptación funcional de chofer y Mostrador; no reinstalar ni usar Máquina como base vigente de otro paquete.

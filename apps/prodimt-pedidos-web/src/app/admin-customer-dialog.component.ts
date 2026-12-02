@@ -4,10 +4,11 @@ import { FormsModule } from '@angular/forms';
 import { AdminCatalogApiService, AdminCustomerRouteApiResponse } from './admin-catalog-api.service';
 import { CustomerWorkingWeekComponent } from './customer-working-week.component';
 import { CustomerEditorValue } from './customer-editor.model';
+import { CustomerDeliveryLocationsComponent } from './customer-delivery-locations.component';
 
 @Component({
   selector: 'app-admin-customer-dialog',
-  imports: [FormsModule, CustomerWorkingWeekComponent],
+  imports: [FormsModule, CustomerWorkingWeekComponent, CustomerDeliveryLocationsComponent],
   templateUrl: './admin-customer-dialog.component.html',
   styleUrl: './admin-customer-dialog.component.css'
 })
@@ -18,6 +19,7 @@ export class AdminCustomerDialogComponent implements OnInit, AfterViewInit, OnDe
   @Output() saved = new EventEmitter<CustomerEditorValue>();
   @Output() dismissed = new EventEmitter<void>();
   @ViewChild('dialog', { static: true }) private dialog!: ElementRef<HTMLDialogElement>;
+  @ViewChild(CustomerDeliveryLocationsComponent) protected locations?: CustomerDeliveryLocationsComponent;
   private readonly api = inject(AdminCatalogApiService);
   private readonly destroyRef = inject(DestroyRef);
   protected readonly activeRoutes = signal<AdminCustomerRouteApiResponse[]>([]);
@@ -66,14 +68,16 @@ export class AdminCustomerDialogComponent implements OnInit, AfterViewInit, OnDe
   }
 
   protected submit(): void {
-    if (!this.saving && this.customerForm.name.trim()) {
+    if (!this.saving && !this.locations?.isSaving() && !this.locations?.dirty && this.customerForm.name.trim()) {
       this.saved.emit({ ...this.customerForm, restDays: [...this.customerForm.restDays] });
     }
   }
 
   protected dismiss(event?: Event): void {
     event?.preventDefault();
-    if (!this.saving) this.dismissed.emit();
+    if (this.saving || this.locations?.isSaving()) return;
+    if (this.locations?.dirty && !window.confirm('Hay ubicaciones sin guardar. ¿Descartar estos cambios?')) return;
+    this.dismissed.emit();
   }
 
   protected backdrop(event: MouseEvent): void {

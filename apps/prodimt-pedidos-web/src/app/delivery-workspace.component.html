@@ -1,4 +1,5 @@
 <section class="delivery-page stack" [class.driver-delivery-page]="!management" data-testid="delivery-page">
+  @if (!onRoute) {
   <header class="delivery-heading">
     <div class="page-title"><p class="eyebrow">{{ management ? 'Coordinación de reparto' : 'Repartidor · Camioneta' }}</p><h2>{{ management ? 'Rutas y vueltas' : 'Mi reparto' }}</h2><p class="delivery-muted">Cantidades por partida y vuelta · Horarios de Ciudad de México</p></div>
     <form class="delivery-filters" (ngSubmit)="load()">
@@ -6,6 +7,7 @@
       <button type="button" class="secondary" (click)="today()" [disabled]="loading || saving || !!editor || !!recovery">Hoy</button><button type="submit" class="primary" [disabled]="loading || saving || !!editor || !!recovery">{{ loading ? 'Consultando…' : 'Consultar reparto' }}</button>
     </form>
   </header>
+  }
 
   @if (storageError) { <div class="alert error" role="alert">{{ storageError }}</div> }
   @if (error) { <div class="alert error" role="alert">{{ error }}</div> }
@@ -73,6 +75,88 @@
       </section>
     }
 
+    @if (onRoute && trip; as current) {
+      <section class="route-stops stack" aria-label="Clientes en ruta" data-testid="active-route-stops">
+        @let pending = driverCustomers.stages.deliver;
+        <div class="delivery-trip-summary">
+          <div><strong>{{ current.routeName }} · Vuelta {{ current.tripNumber }}</strong><span>En recorrido</span></div>
+          <div><strong>{{ pending.length }}</strong><span>{{ pending.length === 1 ? 'parada pendiente' : 'paradas pendientes' }}</span></div>
+        </div>
+        @for (customer of pending; track customer.id) {
+          @let points = customerMapLinks(customer);
+          <article class="route-stop" data-testid="delivery-customer">
+            <div class="route-stop-head">
+              <div>
+                <h3>{{ customer.name }}</h3>
+                <p class="delivery-muted">{{ customer.summary }}</p>
+              </div>
+              @if (points.length === 1) {
+                <a class="secondary route-map-button" [href]="points[0].mapsUrl" target="_blank" rel="noopener noreferrer"
+                  [attr.aria-label]="'Ubicación de ' + customer.name + ' en Google Maps'">
+                  <ng-container [ngTemplateOutlet]="mapPin" /> Ubicación
+                </a>
+              } @else if (points.length > 1) {
+                <details class="route-location-picker">
+                  <summary class="secondary route-map-button"><ng-container [ngTemplateOutlet]="mapPin" /> Ubicación</summary>
+                  <ul>
+                    @for (point of points; track $index) {
+                      <li><a [href]="point.mapsUrl" target="_blank" rel="noopener noreferrer">{{ point.name }}</a>
+                        @if (point.address) { <small>{{ point.address }}</small> }
+                      </li>
+                    }
+                  </ul>
+                </details>
+              }
+            </div>
+            <ul class="route-products">
+              @for (line of customer.lines; track driverLineKey(line)) {
+                @if (line.assignment; as assignment) {
+                  <li><span>{{ assignment.productName }}</span><strong>{{ quantity(deliverableQuantity(assignment)) }} {{ unitLabel(assignment.unitCode) }}</strong></li>
+                }
+              }
+            </ul>
+            <div class="route-stop-actions">
+              <details class="route-order-detail">
+                <summary>Detalle del pedido</summary>
+                @for (stop of customer.stops; track stop.orderId) {
+                  <p><strong>Pedido #{{ stop.reference.sequenceNumber }}</strong></p>
+                  @if (stop.reference.deliveryNotes) { <p>{{ stop.reference.deliveryNotes }}</p> }
+                  @if (stop.reference.internalDeliveryInstructions) { <p>{{ stop.reference.internalDeliveryInstructions }}</p> }
+                  @if (stop.reference.hasStoreKey) { <p>{{ storeKeyLabel(stop.reference.hasStoreKey) }}</p> }
+                  @for (line of stop.assignments; track line.id) {
+                    <p>{{ line.productName }} · Pedido {{ quantity(line.requestedQuantity) }} {{ unitLabel(line.unitCode) }} · Entregado {{ quantity(line.deliveredQuantity) }} {{ unitLabel(line.unitCode) }}
+                      @if (line.status === 'Incident') { · Diferencia por aclarar }</p>
+                    @if (line.custodyQuantity > 0 && canOperate) {
+                      <button type="button" class="secondary compact" (click)="open('return', line)" [disabled]="loading || saving">
+                        Devolver {{ line.productName }}
+                      </button>
+                    }
+                  }
+                }
+              </details>
+              @if (canOperate) {
+                <button type="button" class="primary" (click)="openCustomerDelivery(customer)" [disabled]="loading || saving"
+                  [attr.aria-label]="'Ver entrega de ' + customer.name">Ver entrega</button>
+              }
+            </div>
+          </article>
+        } @empty { <p class="delivery-empty" role="status">No hay entregas pendientes en esta vuelta.</p> }
+        <details class="route-options">
+          <summary>Opciones de la vuelta</summary>
+          <div class="delivery-actions">
+            @if (board.trips.length > 1) {
+              <label class="delivery-trip-picker">Ruta y vuelta
+                <select [(ngModel)]="selectedTripId" (ngModelChange)="selectTrip()" [disabled]="saving || !!editor || !!recovery">
+                  @for (item of board.trips; track item.id) { <option [value]="item.id">{{ tripLabel(item) }}</option> }
+                </select>
+              </label>
+            }
+            <button type="button" class="secondary" (click)="load(true)" [disabled]="loading || saving || !!recovery">Actualizar paradas</button>
+            @if (canOperate) { <button type="button" class="secondary" (click)="open('close')" [disabled]="loading || saving">Cerrar vuelta</button> }
+          </div>
+        </details>
+      </section>
+    } @else {
     <section class="delivery-trip-area stack" data-testid="delivery-trip">
       <div class="delivery-toolbar"><h3>{{ management ? 'Recorridos del día' : 'Mi ruta' }}</h3>@if (board.trips.length > 1) { <label class="delivery-trip-picker">Ruta y vuelta<select [(ngModel)]="selectedTripId" (ngModelChange)="selectTrip()" [disabled]="saving || !!editor || !!recovery" aria-label="Ruta y vuelta">@for (item of board.trips; track item.id) { <option [value]="item.id">{{ tripLabel(item) }}</option> }</select></label> }</div>
       @if (trip; as current) {
@@ -179,8 +263,15 @@
         }
       } @else { <div class="delivery-empty">{{ management ? 'Crea una vuelta para asignar pedidos y cantidades.' : 'Todavía no tienes una ruta asignada para esta fecha. Consulta con el responsable de reparto.' }}</div> }
     </section>
+    }
   }
 </section>
+
+<ng-template #mapPin>
+  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+    <path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"></path><circle cx="12" cy="10" r="2.5"></circle>
+  </svg>
+</ng-template>
 
 <ng-template #driverBatchDetail let-customer>
   <div class="driver-batch">
@@ -299,7 +390,7 @@
   @if (editor; as edit) {
     <div class="delivery-dialog-header"><h2 id="delivery-dialog-title">{{ edit.title }}</h2><button type="button" class="secondary" (click)="closeEditor()" [disabled]="saving || routeSettingsBusy || edit.locked">Cerrar</button></div>
     <form class="delivery-form" (ngSubmit)="save()" novalidate>
-      @if (edit.assignment) { <p><strong>{{ edit.assignment.customerName }} · {{ edit.assignment.productName }}</strong></p><div class="delivery-reference">Pedido vigente {{ quantity(edit.assignment.requestedQuantity) }} {{ quantityUnit }} · Disponible para esta etapa {{ quantity(quantityLimit) }} {{ quantityUnit }}</div> }
+      @if (edit.assignment && !edit.deliveryLines) { <p><strong>{{ edit.assignment.customerName }} · {{ edit.assignment.productName }}</strong></p><div class="delivery-reference">Pedido vigente {{ quantity(edit.assignment.requestedQuantity) }} {{ quantityUnit }} · Disponible para esta etapa {{ quantity(quantityLimit) }} {{ quantityUnit }}</div> }
       @if (edit.order) { <p><strong>{{ edit.order.customerName }} @if (edit.line) { · {{ edit.line.productName }} }</strong></p> }
       <fieldset [disabled]="saving || edit.locked || edit.conflict">
         @if (edit.kind === 'route') {
@@ -325,6 +416,20 @@
         @if (edit.kind === 'planned-count' && edit.line) { <div class="delivery-reference">Pedido vigente {{ quantity(edit.line.requestedQuantity) }} {{ quantityUnit }} · Disponible para contar {{ quantity(quantityLimit) }} {{ quantityUnit }}</div> }
         @if (edit.kind === 'adjust') { <label>Etapa a corregir<select name="adjustStage" [(ngModel)]="edit.adjustStage" (ngModelChange)="adjustStageChanged()"><option value="count" [disabled]="!!edit.assignment && (edit.assignment.transferredInQuantity > 0 || edit.assignment.loadedQuantity !== null)">Conteo</option><option value="load" [disabled]="!!edit.assignment && (edit.assignment.transferredInQuantity > 0 || edit.assignment.loadedQuantity === null)">Carga</option><option value="deliver">Cantidad entregada registrada</option></select></label><p class="delivery-muted">La corrección agrega un registro con el valor anterior y el motivo; conserva los eventos históricos. @if (edit.adjustStage === 'deliver') { Captura el total entregado corregido de esta asignación, no una entrega adicional. }</p> }
         @if (quantityRequired) { <label>{{ edit.kind === 'assign' ? 'Cantidad a asignar' : 'Cantidad' }} ({{ quantityUnit }})<input [name]="'deliveryQuantity'" type="number" inputmode="decimal" min="0" step="0.001" [(ngModel)]="edit.quantity" (ngModelChange)="deliveryQuantityChanged()"></label> }
+        @if (edit.deliveryLines; as lines) {
+          <ul class="route-quantity-editor" aria-label="Productos por entregar">
+            @for (line of lines; track line.assignment.id) {
+              <li>
+                <label>
+                  <span><strong>{{ line.assignment.productName }}</strong><small>Pedido #{{ line.assignment.sequenceNumber }} · {{ unitLabel(line.assignment.unitCode) }}</small></span>
+                  <input type="number" inputmode="decimal" min="0" step="0.001" [max]="deliverableQuantity(line.assignment)"
+                    [name]="'delivered-' + line.assignment.id" [(ngModel)]="line.quantity" (ngModelChange)="deliveryQuantityChanged(line)"
+                    [attr.aria-label]="'Cantidad entregada de ' + line.assignment.productName + ', pedido ' + line.assignment.sequenceNumber">
+                </label>
+              </li>
+            }
+          </ul>
+        }
         @if (collectionEnabled) {
           <section class="delivery-collection" aria-labelledby="delivery-collection-heading" data-testid="delivery-collection">
             <h3 id="delivery-collection-heading">Cobro contraentrega</h3>
@@ -366,15 +471,15 @@
             }
           </section>
         }
-        @if (hasDifference) { <div class="delivery-notice">Se registrará una diferencia respecto a {{ quantity(expectedQuantity) }} {{ quantityUnit }}. @if (deliveryRemainder > 0) { Quedan {{ quantity(deliveryRemainder) }} {{ quantityUnit }} de esta carga sin entregar. }</div> }
+        @if (hasDifference && !edit.deliveryLines) { <div class="delivery-notice">Se registrará una diferencia respecto a {{ quantity(expectedQuantity) }} {{ quantityUnit }}. @if (deliveryRemainder > 0) { Quedan {{ quantity(deliveryRemainder) }} {{ quantityUnit }} de esta carga sin entregar. }</div> }
         @if (reasonRequired) { <label>{{ edit.kind === 'day-driver' ? 'Motivo del cambio' : 'Motivo de la diferencia' }}<input name="deliveryReason" [(ngModel)]="edit.reason" maxlength="500" required></label> }
         @if (deliveryRemainder > 0) { <label>Producto cargado que no se entregó<select name="remainderDisposition" [(ngModel)]="edit.remainderDisposition"><option value="">Indica dónde quedó</option><option value="in-vehicle">Permanece en mi camioneta</option><option value="unresolved">Diferencia por aclarar con el responsable</option></select></label> }
-        @if (edit.assignment?.hasOrderChanges && ['count','load','deliver','return'].includes(edit.kind)) { <label class="delivery-check"><input type="checkbox" name="acknowledgeOrder" [(ngModel)]="edit.acknowledgeOrderChange">Revisé los cambios y las cantidades vigentes del pedido.</label> }
+        @if (needsOrderAcknowledgement) { <label class="delivery-check"><input type="checkbox" name="acknowledgeOrder" [(ngModel)]="edit.acknowledgeOrderChange">Revisé los cambios y las cantidades vigentes del pedido.</label> }
         @if (edit.kind === 'location') { <label>Enlace de Google Maps<input name="locationMaps" type="url" [(ngModel)]="edit.mapsUrl" maxlength="2048" placeholder="https://maps.app.goo.gl/…"></label><label>Dirección o referencia<textarea name="locationAddress" [(ngModel)]="edit.address" maxlength="500" rows="2"></textarea></label><p class="delivery-muted">Guarda únicamente el punto confirmado para entregar. Las vueltas ya creadas conservan su ficha histórica.</p> }
         @if (edit.kind === 'instructions') { <div class="delivery-notice">Esta acción copia la ubicación y las indicaciones actuales del cliente a esta asignación abierta. La ficha anterior y el motivo quedan en el historial.</div> }
         @if (edit.kind === 'depart') { <div class="delivery-notice">Confirma la salida cuando la carga esté lista. Las partidas que sigan por preparar podrán asignarse a otra vuelta.</div> }
         @if (edit.kind === 'close') { <div class="delivery-notice">El pedido puede quedar parcialmente surtido para otra vuelta. Antes de cerrar deben quedar resueltas la carga bajo custodia y las reservas de esta vuelta.</div> }
-        @if (!['route','day-driver','trip','location','assign','transfer','adjust','release','instructions','depart'].includes(edit.kind)) { <label>Observaciones<textarea name="deliveryNotes" [(ngModel)]="edit.notes" maxlength="500" rows="3" placeholder="Ej.: no pagó; se dejó una caja; recibió la tienda de al lado."></textarea></label> }
+        @if (!edit.deliveryLines && !['route','day-driver','trip','location','assign','transfer','adjust','release','instructions','depart'].includes(edit.kind)) { <label>Observaciones<textarea name="deliveryNotes" [(ngModel)]="edit.notes" maxlength="500" rows="3" placeholder="Ej.: no pagó; se dejó una caja; recibió la tienda de al lado."></textarea></label> }
       </fieldset>
       @if (edit.error) { <div class="alert error" role="alert">{{ edit.error }}</div> }
       @if (edit.conflict) { <button type="button" class="secondary" (click)="reviewConflict()" [disabled]="loading">{{ loading ? 'Consultando…' : 'Revisar datos actuales' }}</button> }

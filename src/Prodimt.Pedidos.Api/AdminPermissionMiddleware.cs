@@ -123,6 +123,7 @@ public sealed class AdminPermissionMiddleware(RequestDelegate next)
     }
     private static string CustomerPermission(string[] segments, bool get)
     {
+        if (segments.Length == 5 && segments[4] == "delivery-locations") return "customers.manage";
         if (segments.Length == 4 && segments[3] is "routes" or "route-assignments") return "customers.manage";
         if (segments.Contains("access-tokens") || segments.Last() == "phone") return "tokens.manage";
         if (segments.Contains("prices")) return "pricing.manage";

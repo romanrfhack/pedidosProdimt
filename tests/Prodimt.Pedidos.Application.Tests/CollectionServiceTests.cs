@@ -5,6 +5,7 @@ using Prodimt.Pedidos.Application.Abstractions;
 using Prodimt.Pedidos.Application.AdminOrders;
 using Prodimt.Pedidos.Application.Collections;
 using Prodimt.Pedidos.Application.CustomerOrders;
+using Prodimt.Pedidos.Application.Delivery;
 using Prodimt.Pedidos.Application.Security;
 using Prodimt.Pedidos.Domain.Entities;
 using Prodimt.Pedidos.Domain.Enums;
@@ -192,12 +193,71 @@ public sealed class CollectionServiceTests
         Assert.DoesNotContain(today.Trips, trip => trip.Date != fixture.Clock.Today);
     }
 
+    [Fact]
+    public async Task CustomerDeliveryRollsBackEveryLineAndCollectsOnlyOnceOnReplay()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.Capture(fixture.PreviousAssignment, 1, null);
+        var first = fixture.Assignment;
+        var product = Product.Create("Producto adicional", null);
+        product.SetUnitCode("kg");
+        var secondLine = new OrderLine { Id = Guid.NewGuid(), ProductId = product.Id, ProductNameSnapshot = product.Name,
+            UnitCode = "kg", Quantity = 2, UnitPriceSnapshot = 50, CurrencyCodeSnapshot = "MXN" };
+        fixture.Order.ReplaceLines([..fixture.Order.Lines, secondLine]);
+        first.AcknowledgedOrderVersion = fixture.Order.Version;
+        fixture.Db.Add(product);
+        fixture.Db.Add(secondLine);
+        var second = new DeliveryAssignment
+        {
+            Id = Guid.NewGuid(), TripId = fixture.Trip.Id, OrderId = fixture.Order.Id, OrderLineId = secondLine.Id,
+            CustomerId = first.CustomerId, CustomerName = first.CustomerName, ProductId = secondLine.ProductId,
+            ProductName = secondLine.ProductNameSnapshot, UnitCode = "kg", PaymentTermCode = first.PaymentTermCode,
+            RequestedQuantity = 2, AssignedQuantity = 2, LoadedQuantity = 2, AcknowledgedOrderVersion = fixture.Order.Version
+        };
+        fixture.Db.Add(second);
+        await fixture.Db.SaveChangesAsync(Ct);
+        var version = fixture.Order.Version;
+        var preview = await fixture.Preview(first, 8);
+        Assert.Equal(900, preview.SuggestedAmount);
+        var request = new DeliverCustomerRequest(Guid.NewGuid(),
+            [new(first.Id, first.Version, version, 8), new(second.Id, second.Version, version, 2)],
+            "Se dejaron dos kilos pendientes", false, first.Id, 400, preview.Version);
+        var delivery = fixture.Delivery;
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => delivery.DeliverCustomerAsync(fixture.Trip.Id,
+            fixture.Customer.Id, request, fixture.Cashier, Ct));
+        await Assert.ThrowsAsync<ArgumentException>(() => delivery.DeliverCustomerAsync(fixture.Trip.Id,
+            fixture.Customer.Id, request with { Reason = null }, fixture.Driver, Ct));
+        await Assert.ThrowsAsync<CustomerOrderConflictException>(() => delivery.DeliverCustomerAsync(fixture.Trip.Id,
+            fixture.Customer.Id, request with { Lines = [request.Lines[0], request.Lines[1] with { ExpectedVersion = 0 }] },
+            fixture.Driver, Ct));
+        Assert.Empty(await fixture.Db.CollectionPayments.ToArrayAsync(Ct));
+        Assert.Empty(await fixture.Db.DeliveryEvents.Where(x => x.TripId == fixture.Trip.Id).ToArrayAsync(Ct));
+        Assert.All(await fixture.Db.DeliveryAssignments.Where(x => x.TripId == fixture.Trip.Id).ToArrayAsync(Ct),
+            assignment => Assert.Equal(0, assignment.DeliveredQuantity));
+
+        var saved = await delivery.DeliverCustomerAsync(fixture.Trip.Id, fixture.Customer.Id, request, fixture.Driver, Ct);
+        var replay = await delivery.DeliverCustomerAsync(fixture.Trip.Id, fixture.Customer.Id, request, fixture.Driver, Ct);
+        Assert.False(saved.Replayed);
+        Assert.True(replay.Replayed);
+        var assignments = await fixture.Db.DeliveryAssignments.Where(x => x.TripId == fixture.Trip.Id).ToArrayAsync(Ct);
+        Assert.Equal(2, assignments.Single(x => x.Id == first.Id).CustodyQuantity);
+        Assert.True(assignments.Single(x => x.Id == first.Id).HasUnresolvedIncident);
+        Assert.Equal(2, assignments.Single(x => x.Id == second.Id).DeliveredQuantity);
+        var events = await fixture.Db.DeliveryEvents.Where(x => x.TripId == fixture.Trip.Id && x.Type == "Delivered").ToArrayAsync(Ct);
+        Assert.Equal(2, events.Length);
+        Assert.Equal(request.Reason, events.Single(x => x.AssignmentId == first.Id).Reason);
+        Assert.Equal(400, (await fixture.Db.CollectionPayments.SingleAsync(Ct)).Amount);
+        Assert.Equal(500, (await fixture.Service.CustomerAccountAsync(fixture.Customer.Id, Ct)).Balance);
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly SqliteConnection connection;
         public PedidosDbContext Db { get; }
         public IOrderOperationStore Operations { get; }
         public CollectionService Service { get; }
+        public DeliveryManagementService Delivery { get; }
         public Clock Clock { get; } = new();
         public Security Security { get; } = new();
         public Customer Customer { get; }
@@ -218,6 +278,8 @@ public sealed class CollectionServiceTests
             Operations = new EfOrderOperationStore(db);
             Service = new(new EfCollectionRepository(db), new EfDeliveryRepository(db), new EfOrderRepository(db),
                 new EfCustomerRepository(db), Operations, new EfAuditLogRepository(db), Clock, Security);
+            Delivery = new(new EfDeliveryRepository(db), new EfOrderRepository(db),
+                new EfCustomerRepository(db), new EfAdminUserRepository(db), Operations, new EfAuditLogRepository(db), Clock, Service);
         }
 
         public static async Task<Fixture> CreateAsync()

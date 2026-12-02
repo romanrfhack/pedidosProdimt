@@ -5,7 +5,7 @@
       <h2 id="customer-dialog-title">{{ customerForm.id ? 'Editar cliente' : 'Nuevo cliente' }}</h2>
       <p>Datos de contacto, entrega y descansos habituales.</p>
     </div>
-    <button type="button" class="close-button" aria-label="Cerrar" [disabled]="saving" (click)="dismiss()">×</button>
+    <button type="button" class="close-button" aria-label="Cerrar" [disabled]="saving || locations?.isSaving()" (click)="dismiss()">×</button>
   </header>
   <form #editor="ngForm" (ngSubmit)="editor.valid && submit()">
     <div class="dialog-body">
@@ -49,6 +49,9 @@
         <label class="full-width"><span>Instrucciones internas de entrega</span><textarea name="customerInternalDeliveryInstructions" rows="2" maxlength="1000" [(ngModel)]="customerForm.internalDeliveryInstructions" placeholder="Dónde y cómo dejar el pedido"></textarea>
           <small>Visible solo para la operación interna.</small>
         </label>
+        @if (customerForm.id; as customerId) {
+          <app-customer-delivery-locations class="full-width" [customerId]="customerId" />
+        }
         <section class="rest-days full-width" aria-labelledby="rest-days-heading">
           <h3 id="rest-days-heading">Días de trabajo</h3>
           <app-customer-working-week [restDays]="customerForm.restDays" [disabled]="saving" (restDaysChange)="customerForm.restDays = $event" />
@@ -57,8 +60,8 @@
       </fieldset>
     </div>
     <footer class="dialog-actions">
-      <button type="button" class="secondary compact" [disabled]="saving" (click)="dismiss()">Cancelar</button>
-      <button type="submit" class="primary compact" [disabled]="saving || editor.invalid || !customerForm.name.trim()">{{ saving ? 'Guardando…' : customerForm.id ? 'Guardar cliente' : 'Crear cliente' }}</button>
+      <button type="button" class="secondary compact" [disabled]="saving || locations?.isSaving()" (click)="dismiss()">Cancelar</button>
+      <button type="submit" class="primary compact" [disabled]="saving || locations?.isSaving() || locations?.dirty || editor.invalid || !customerForm.name.trim()">{{ saving ? 'Guardando…' : customerForm.id ? 'Guardar cliente' : 'Crear cliente' }}</button>
     </footer>
   </form>
 </dialog>

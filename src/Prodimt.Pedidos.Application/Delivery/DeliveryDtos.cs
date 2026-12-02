@@ -17,7 +17,8 @@ public sealed record DeliveryTripResponse(Guid Id, DateOnly Date, string RouteCo
     int TripNumber, Guid DriverUserId, string DriverName, string Status, int Version,
     DateTimeOffset CreatedAt, DateTimeOffset? ClosedAt, IReadOnlyList<DeliveryAssignmentResponse> Assignments,
     IReadOnlyList<DeliveryEventResponse> Events, DateTimeOffset? DepartedAt = null,
-    IReadOnlyList<DeliveryOrderResponse>? PlannedOrders = null, bool CanChangeDriver = false);
+    IReadOnlyList<DeliveryOrderResponse>? PlannedOrders = null, bool CanChangeDriver = false,
+    IReadOnlyDictionary<Guid, IReadOnlyList<DeliveryLocationPoint>>? CustomerLocations = null);
 public sealed record DeliveryAssignmentResponse(Guid Id, Guid OrderId, Guid OrderLineId, Guid CustomerId,
     string CustomerName, int SequenceNumber, int? RouteStopOrder, string ProductName, string UnitCode,
     decimal RequestedQuantity, decimal AssignedQuantity, decimal ReleasedQuantity, decimal? CountedQuantity,
@@ -51,3 +52,14 @@ public sealed record TransferDeliveryRequest(Guid OperationId, int ExpectedVersi
     int ExpectedTargetTripVersion, decimal Quantity, string Reason);
 public sealed record AdjustDeliveryRequest(Guid OperationId, int ExpectedVersion, string Stage, decimal Quantity, string Reason);
 public sealed record ReleaseDeliveryAssignmentRequest(Guid OperationId, int ExpectedVersion, string Reason);
+
+public sealed record DeliverCustomerLineRequest(Guid AssignmentId, int ExpectedVersion, int ExpectedOrderVersion,
+    decimal? Quantity);
+public sealed record DeliverCustomerRequest(Guid OperationId, IReadOnlyList<DeliverCustomerLineRequest> Lines,
+    string? Reason = null, bool AcknowledgeOrderChange = false, Guid? CollectionAssignmentId = null,
+    decimal? CollectedAmount = null, string? CollectionVersion = null);
+
+public sealed record DeliveryLocationPoint(string? Name, string? MapsUrl, string? Address);
+public sealed record CustomerDeliveryLocationsResponse(int Version, IReadOnlyList<DeliveryLocationPoint> Locations);
+public sealed record SaveCustomerDeliveryLocationsRequest(Guid OperationId, int ExpectedVersion,
+    IReadOnlyList<DeliveryLocationPoint> Locations);

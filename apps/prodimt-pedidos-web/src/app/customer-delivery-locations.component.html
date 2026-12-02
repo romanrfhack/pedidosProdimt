@@ -1,0 +1,35 @@
+<details #panel (toggle)="panel.open && !loaded && !loading && !error && load()">
+  <summary>Ubicaciones de entrega</summary>
+  <div class="location-list">
+    <p><small>Pega el enlace que genera Google Maps al compartir cada punto de entrega.</small></p>
+    @if (loading) { <p role="status">Consultando ubicaciones…</p> }
+    @if (error) { <p class="alert error" role="alert">{{ error }}</p> }
+    @if (notice) { <p role="status">{{ notice }}</p> }
+    @if ((!loaded || conflict) && !loading && error) {
+      <div><button type="button" class="secondary" (click)="load()">{{ conflict ? 'Descartar borrador y recargar' : 'Reintentar consulta' }}</button></div>
+    }
+    @if (loaded) {
+      <fieldset class="location-list" [disabled]="isSaving() || loading || conflict">
+        @for (point of locations; track point; let index = $index) {
+          <div class="location-item">
+            @if (index === 0) { <strong>Principal</strong> }
+            @else {
+              <label>Nombre<input maxlength="80" placeholder="Ej. Sucursal Centro" [(ngModel)]="point.name" [ngModelOptions]="standalone"></label>
+            }
+            <label>Enlace de Google Maps
+              <input type="url" inputmode="url" maxlength="2048" placeholder="https://maps.app.goo.gl/…" [(ngModel)]="point.mapsUrl" [ngModelOptions]="standalone">
+            </label>
+            <label>Dirección o referencia
+              <input maxlength="500" [(ngModel)]="point.address" [ngModelOptions]="standalone">
+            </label>
+            <div><button type="button" class="secondary compact" (click)="locations.splice(index, 1)">Quitar ubicación</button></div>
+          </div>
+        } @empty { <p>Sin ubicaciones guardadas.</p> }
+        <div class="location-actions">
+          <button type="button" class="secondary compact" (click)="add()">Agregar ubicación</button>
+          @if (dirty) { <button type="button" class="primary compact" (click)="save()">Guardar ubicaciones</button> }
+        </div>
+      </fieldset>
+    }
+  </div>
+</details>

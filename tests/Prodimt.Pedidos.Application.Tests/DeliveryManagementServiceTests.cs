@@ -20,6 +20,33 @@ public sealed class DeliveryManagementServiceTests
     private static readonly CancellationToken Ct = default;
 
     [Fact]
+    public async Task SavedLocationsAreVersionedAndAvailableToTheAssignedDriverAfterDeparture()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var customerId = f.Order.CustomerId!.Value;
+        const string primary = "https://www.google.com/maps/search/?api=1&query=19.4%2C-99.1";
+        const string alternate = "https://maps.app.goo.gl/example";
+        await f.Service.SaveLocationAsync(customerId, new(Guid.NewGuid(), primary, "Entrada principal"), f.ManagerActor, Ct);
+        var initial = await f.Service.CustomerLocationsAsync(customerId, Ct);
+        Assert.Equal(primary, Assert.Single(initial.Locations).MapsUrl);
+        await f.LoadAsync(10);
+        var trip = await f.TripAsync();
+        await f.Service.DepartAsync(trip.Id, new(Guid.NewGuid(), trip.Version), f.DriverActor, false, Ct);
+        var update = new SaveCustomerDeliveryLocationsRequest(Guid.NewGuid(), initial.Version,
+            [new("Principal", primary, "Entrada principal"), new("Sucursal", alternate, "Puerta lateral")]);
+        var saved = await f.Service.SaveCustomerLocationsAsync(customerId, update, f.ManagerActor, Ct);
+        var own = await f.Service.TripAsync(trip.Id, f.DriverActor, false, Ct);
+        Assert.Equal(new[] { primary, alternate }, own.CustomerLocations![customerId].Select(x => x.MapsUrl));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.TripAsync(trip.Id, f.OtherActor, false, Ct));
+        await Assert.ThrowsAsync<CustomerOrderConflictException>(() => f.Service.SaveCustomerLocationsAsync(customerId,
+            update with { OperationId = Guid.NewGuid() }, f.ManagerActor, Ct));
+        await f.Service.SaveCustomerLocationsAsync(customerId, new(Guid.NewGuid(), saved.Version!.Value, []), f.ManagerActor, Ct);
+        var cleared = await f.Service.TripAsync(trip.Id, f.DriverActor, false, Ct);
+        Assert.Empty(cleared.CustomerLocations![customerId]);
+        Assert.Equal(primary, Assert.Single(cleared.Assignments).MapsUrl);
+    }
+
+    [Fact]
     public async Task ReadyOrderPreparesOneFirstTripAndExposesUnreservedStopsOnlyToItsDriver()
     {
         await using var f = await Fixture.CreateAsync(createTrip: false);

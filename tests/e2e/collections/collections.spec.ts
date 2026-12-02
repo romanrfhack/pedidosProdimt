@@ -95,6 +95,83 @@ test('respuesta perdida conserva la entrega y su pago al recargar, y el resumen 
   await expect(summary.getByRole('table')).toContainText('$400.00');
 });
 
+test('en móvil la salida muestra paradas, destinos y un solo guardado de productos y cobranza', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.setFixedTime(new Date(deliveryDate + 'T15:00:00Z'));
+  const state = deliveryFixture();
+  state.dashboard.operationalDate = true;
+  state.trip.departedAt = null;
+  state.setPermissions(['delivery.read.own', 'delivery.operate.own', 'operations.collections.work']);
+  state.trip.assignments[0].paymentTermCode = 'credit';
+  for (const item of state.trip.assignments.slice(1)) {
+    item.countedQuantity = item.assignedQuantity;
+    item.loadedQuantity = item.assignedQuantity;
+  }
+  const noLocation = state.trip.assignments[0].customerId;
+  const composite = state.trip.assignments[1].customerId;
+  state.trip.customerLocations = {
+    [noLocation]: [],
+    [composite]: [
+      { name: 'Principal', mapsUrl: 'https://maps.app.goo.gl/example', address: 'Entrada principal' },
+      { name: 'Sucursal', mapsUrl: 'https://www.google.com/maps/search/?api=1&query=Demo', address: 'Acceso lateral' }
+    ]
+  };
+  const batches: any[] = [];
+  await state.install(page);
+  await page.route('**/assignments/*/collection-preview?*', route => route.fulfill({ json: preview() }));
+  await page.route('**/customers/*/deliver', route => {
+    batches.push(route.request().postDataJSON());
+    return route.fulfill({ json: { id: deliveryTripId, version: 3, replayed: false } });
+  });
+
+  await login(page);
+  await page.goto('/reparto?date=' + deliveryDate);
+  await page.getByRole('button', { name: 'Iniciar recorrido', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirmar salida', exact: true }).click();
+  const route = page.getByRole('region', { name: 'Clientes en ruta' });
+  await expect(route).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Cobranza de ruta' })).toHaveCount(0);
+  await expect(page.getByLabel('Fecha de reparto')).toHaveCount(0);
+  await expect(page.getByRole('group', { name: 'Etapas de reparto' })).toHaveCount(0);
+  await expect(route.getByTestId('delivery-customer').filter({ hasText: 'Cliente Reparto Uno' })).not.toContainText('Ubicación');
+  const card = route.getByTestId('delivery-customer').filter({ hasText: 'Cliente Compuesto' });
+  await card.getByText('Ubicación', { exact: true }).click();
+  await expect(card.getByRole('link', { name: 'Principal', exact: true })).toHaveAttribute('href', 'https://maps.app.goo.gl/example');
+  await expect(card.getByRole('link', { name: 'Sucursal', exact: true })).toBeVisible();
+
+  await route.getByRole('button', { name: 'Ver entrega de Cliente Reparto Uno' }).click();
+  const credit = page.getByRole('dialog', { name: 'Entrega de Cliente Reparto Uno' });
+  await expect(credit.getByLabel('Importe cobrado (MXN)')).toHaveCount(0);
+  await credit.getByRole('button', { name: 'Cerrar', exact: true }).click();
+
+  await card.getByRole('button', { name: 'Ver entrega de Cliente Compuesto' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Entrega de Cliente Compuesto' });
+  await expect(dialog.getByLabel('Cantidad entregada de Producto A, pedido 2')).toHaveValue('10');
+  await expect(dialog.getByLabel('Cantidad entregada de Producto B, pedido 2')).toHaveValue('2');
+  await expect(dialog.getByLabel('Importe cobrado (MXN)')).toHaveValue('800');
+  await expect(dialog.getByText('Adeudo anterior', { exact: true })).toBeVisible();
+  await dialog.getByLabel('Cantidad entregada de Producto A, pedido 2').fill('8');
+  const confirm = dialog.getByRole('button', { name: 'Confirmar entrega total' });
+  await confirm.click();
+  await expect(dialog.getByRole('alert')).toContainText('motivo');
+  expect(batches).toHaveLength(0);
+  await dialog.getByLabel('Motivo de la diferencia').fill('Quedaron dos kilos pendientes');
+  await dialog.getByLabel('Importe cobrado (MXN)').fill('400');
+  await confirm.click();
+  await expect(dialog).not.toBeVisible();
+  expect(batches).toHaveLength(1);
+  expect(batches[0]).toMatchObject({
+    lines: [{ quantity: 8 }, { quantity: 2 }], collectionVersion: 'collection-v1',
+    collectedAmount: 400, reason: 'Quedaron dos kilos pendientes'
+  });
+  state.trip.customerLocations[noLocation] = [state.trip.customerLocations[composite][0]];
+  await route.getByText('Opciones de la vuelta', { exact: true }).click();
+  await route.getByRole('button', { name: 'Actualizar paradas' }).click();
+  await expect(route.getByRole('link', { name: 'Ubicación de Cliente Reparto Uno en Google Maps' }))
+    .toHaveAttribute('href', 'https://maps.app.goo.gl/example');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
 async function cashier(page: Page) {
   const receiptRows: any[] = [];
   const trip: any = { tripId: deliveryTripId, date: deliveryDate, routeCode: 'A', routeName: 'Ruta A', tripNumber: 1,

@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Prodimt.Pedidos.Application.Security;
 using Prodimt.Pedidos.Domain.Entities;
 
@@ -10,6 +12,8 @@ namespace Prodimt.Pedidos.SqlServer.Tests;
 [Collection("SQL Server")]
 public sealed class CollectionsInstallerSqlTests
 {
+    private const string CollectionsMigration = "20261122201338_AddDeliveryCollections";
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -61,7 +65,7 @@ public sealed class CollectionsInstallerSqlTests
             Assert.Equal(0, before.GetProperty("permissions_count").GetInt32());
 
             await using (var upgraded = database.CreateDbContext())
-                await upgraded.Database.MigrateAsync();
+                await upgraded.GetService<IMigrator>().MigrateAsync(CollectionsMigration);
 
             var schema = await ReadJsonAsync(database, contract.GetProperty("schema").GetString()!, asApplication: true);
             Assert.Equal(5, schema.GetProperty("tables_count").GetInt32());
@@ -92,7 +96,7 @@ public sealed class CollectionsInstallerSqlTests
                 Assert.DoesNotContain("operations.collections.work", grants);
                 Assert.Equal(existingCounterRole,
                     await check.SecurityUserRoles.AnyAsync(x => x.UserId == user.Id && x.RoleId == cashierId));
-                await check.Database.MigrateAsync();
+                await check.GetService<IMigrator>().MigrateAsync(CollectionsMigration);
             }
             var replay = await ReadJsonAsync(database, contract.GetProperty("preservation").GetString()!);
             Assert.Equal(after.GetRawText(), replay.GetRawText());

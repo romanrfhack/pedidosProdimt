@@ -22,6 +22,7 @@ public sealed class CustomerDeliveryLocation
     public Guid CustomerId { get; set; }
     public string? MapsUrl { get; set; }
     public string? Address { get; set; }
+    public string? AdditionalLocationsJson { get; set; }
     public int Version { get; set; } = 1;
 }
 

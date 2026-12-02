@@ -28,11 +28,23 @@ public static class DeliveryEndpoints
         foreach (var stage in new[] { "count", "load", "deliver", "return" })
             own.MapPost("/assignments/{id:guid}/" + stage, (Guid id, RecordDeliveryStageRequest request, HttpContext context,
                 DeliveryManagementService service, SecurityService security, CancellationToken ct)
-                => OwnAsync(context, security, true, _ => RecordWithCollectionAccessAsync(context, security, request,
+                => OwnAsync(context, security, true, _ => RecordWithCollectionAccessAsync(context, security, request.CollectedAmount,
                     async () => Results.Ok(await service.RecordAsync(id, stage, request, Actor(context.User), false, ct)))));
+        own.MapPost("/trips/{id:guid}/customers/{customerId:guid}/deliver", (Guid id, Guid customerId,
+            DeliverCustomerRequest request, HttpContext context, DeliveryManagementService service, SecurityService security, CancellationToken ct)
+            => OwnAsync(context, security, true, _ => RecordWithCollectionAccessAsync(context, security, request.CollectedAmount,
+                async () => Results.Ok(await service.DeliverCustomerAsync(id, customerId, request, Actor(context.User), ct)))));
         own.MapPost("/trips/{id:guid}/close", (Guid id, CloseDeliveryTripRequest request, HttpContext context,
             DeliveryManagementService service, SecurityService security, CancellationToken ct)
             => OwnAsync(context, security, true, async _ => Results.Ok(await service.CloseAsync(id, request, Actor(context.User), false, ct))));
+
+        var locations = endpoints.MapGroup("/api/admin/customers/{customerId:guid}/delivery-locations")
+            .RequireAuthorization("AdminAccess").WithTags("Admin customers");
+        locations.MapGet("", (Guid customerId, DeliveryManagementService service, CancellationToken ct)
+            => ExecuteAsync(async () => Results.Ok(await service.CustomerLocationsAsync(customerId, ct))));
+        locations.MapPut("", (Guid customerId, SaveCustomerDeliveryLocationsRequest request, ClaimsPrincipal user,
+            DeliveryManagementService service, CancellationToken ct)
+            => ExecuteAsync(async () => Results.Ok(await service.SaveCustomerLocationsAsync(customerId, request, Actor(user), ct))));
 
         var admin = endpoints.MapGroup("/api/admin/delivery").RequireAuthorization("AdminAccess").WithTags("Gestión del reparto");
         admin.MapGet("", (DateOnly? date, string? routeCode, ClaimsPrincipal user, DeliveryManagementService service, CancellationToken ct)
@@ -58,7 +70,7 @@ public static class DeliveryEndpoints
         foreach (var stage in new[] { "count", "load", "deliver", "return" })
             admin.MapPost("/assignments/{id:guid}/" + stage, (Guid id, RecordDeliveryStageRequest request, HttpContext context,
                 DeliveryManagementService service, SecurityService security, CancellationToken ct)
-                => RecordWithCollectionAccessAsync(context, security, request,
+                => RecordWithCollectionAccessAsync(context, security, request.CollectedAmount,
                     () => ExecuteAsync(async () => Results.Ok(await service.RecordAsync(id, stage, request, Actor(context.User), true, ct)))));
         admin.MapPost("/trips/{id:guid}/close", (Guid id, CloseDeliveryTripRequest request, ClaimsPrincipal user, DeliveryManagementService service, CancellationToken ct)
             => ExecuteAsync(async () => Results.Ok(await service.CloseAsync(id, request, Actor(user), true, ct))));
@@ -73,9 +85,9 @@ public static class DeliveryEndpoints
         return endpoints;
     }
     private static async Task<IResult> RecordWithCollectionAccessAsync(HttpContext context, SecurityService security,
-        RecordDeliveryStageRequest request, Func<Task<IResult>> action)
+        decimal? collectedAmount, Func<Task<IResult>> action)
     {
-        if (request.CollectedAmount is not null)
+        if (collectedAmount is not null)
         {
             if (!Guid.TryParse(context.User.FindFirstValue(ProdimtAuthClaims.UserId), out var id)) return Results.Unauthorized();
             if (!(await security.GetPermissionsAsync(id, context.RequestAborted)).Contains("operations.collections.work"))

@@ -30,7 +30,7 @@ public sealed class CollectionService(ICollectionRepository repository, IDeliver
     // Physical delivery confirms this customer's complete order for the service day.
     public async Task RecordDeliveryAsync(DeliveryAssignment assignment, DeliveryTrip trip, Order order,
         OrderLine line, Guid eventId, decimal delta, decimal? amount, string? collectionVersion,
-        AdminActorContext actor, bool manage, CancellationToken token)
+        AdminActorContext actor, bool manage, CancellationToken token, bool hasOtherDeliveries = false)
     {
         RequireIdentity(assignment, trip, order, line);
         await RequireTripAsync(trip.Id, actor, manage, token);
@@ -51,7 +51,7 @@ public sealed class CollectionService(ICollectionRepository repository, IDeliver
             if (preview.Version != collectionVersion)
                 throw new CustomerOrderConflictException("La cuenta cambió. Revisa el importe de cobro antes de confirmar.");
         }
-        if (delta > 0 || amount.HasValue)
+        if (delta > 0 || hasOtherDeliveries || amount.HasValue)
             await ReconcileDayAsync(assignment, trip, eventId, actor, state, token);
         if (amount > 0)
             await AddPaymentAsync(assignment, trip, amount.Value, actor, state, token);

@@ -174,29 +174,73 @@ public sealed class DeliveryManagementService(IDeliveryRepository delivery, IOrd
         }, token);
     }
 
+    public async Task<CustomerDeliveryLocationsResponse> CustomerLocationsAsync(Guid customerId, CancellationToken token)
+    {
+        _ = await customers.GetByIdAsync(customerId, token) ?? throw new KeyNotFoundException("No se encontró el cliente.");
+        var item = await delivery.GetLocationAsync(customerId, token);
+        return new(item?.Version ?? 0, LocationPoints(item));
+    }
+
+    public Task<DeliveryCommandResponse> SaveCustomerLocationsAsync(Guid customerId, SaveCustomerDeliveryLocationsRequest request,
+        AdminActorContext actor, CancellationToken token)
+    {
+        if (request.Locations is null || request.Locations.Any(point => point is null))
+            throw new ArgumentException("La lista de ubicaciones no es válida.");
+        var points = request.Locations.Select((point, index) =>
+        {
+            var url = ValidateMapsUrl(point.MapsUrl);
+            var address = Optional(point.Address, 500);
+            if ((index > 0 && url is null) || (url is null && address is null))
+                throw new ArgumentException("Captura un enlace de Google Maps para cada ubicación adicional.");
+            var name = index == 0 ? "Principal" : Required(point.Name, 80, "Escribe un nombre para cada ubicación adicional.");
+            return new DeliveryLocationPoint(name, url, address);
+        }).ToArray();
+        var primary = points.FirstOrDefault();
+        return ExecuteAsync("customer-locations", request.OperationId, new { customerId, request }, actor, ct =>
+            SaveLocationCoreAsync(customerId, request.ExpectedVersion, primary?.MapsUrl, primary?.Address, actor, ct,
+                points.Length > 1 ? JsonSerializer.Serialize(points.Skip(1)) : null, replaceAdditional: true), token);
+    }
+
     public Task<DeliveryCommandResponse> SaveLocationAsync(Guid customerId, SaveDeliveryLocationRequest request,
         AdminActorContext actor, CancellationToken token)
     {
         var url = ValidateMapsUrl(request.MapsUrl);
         var address = Optional(request.Address, 500);
-        return ExecuteAsync("location", request.OperationId, new { customerId, request }, actor, async ct =>
+        return ExecuteAsync("location", request.OperationId, new { customerId, request }, actor,
+            ct => SaveLocationCoreAsync(customerId, request.ExpectedVersion, url, address, actor, ct), token);
+    }
+
+    private async Task<DeliveryCommandResponse> SaveLocationCoreAsync(Guid customerId, int expectedVersion, string? url,
+        string? address, AdminActorContext actor, CancellationToken ct, string? additional = null, bool replaceAdditional = false)
+    {
+        _ = await customers.GetByIdAsync(customerId, ct) ?? throw new KeyNotFoundException("No se encontró el cliente.");
+        var item = await delivery.GetLocationAsync(customerId, ct);
+        Version(item?.Version ?? 0, expectedVersion);
+        if (item is null)
         {
-            _ = await customers.GetByIdAsync(customerId, ct) ?? throw new KeyNotFoundException("No se encontró el cliente.");
-            var item = await delivery.GetLocationAsync(customerId, ct);
-            if (item is null)
-            {
-                Version(0, request.ExpectedVersion);
-                item = new CustomerDeliveryLocation { CustomerId = customerId, MapsUrl = url, Address = address };
-                await delivery.AddLocationAsync(item, ct);
-            }
-            else
-            {
-                Version(item.Version, request.ExpectedVersion); item.MapsUrl = url; item.Address = address; item.Version++;
-            }
-            // Operational access instructions and URLs are not copied into general audit metadata.
-            await AuditAsync(customerId.ToString(), "DeliveryLocationSaved", actor, new { item.Version }, ct);
-            return new(customerId, item.Version);
-        }, token);
+            item = new CustomerDeliveryLocation { CustomerId = customerId, MapsUrl = url, Address = address,
+                AdditionalLocationsJson = additional };
+            await delivery.AddLocationAsync(item, ct);
+        }
+        else
+        {
+            item.MapsUrl = url;
+            item.Address = address;
+            if (replaceAdditional) item.AdditionalLocationsJson = additional;
+            item.Version++;
+        }
+        await AuditAsync(customerId.ToString(), "DeliveryLocationSaved", actor, new { item.Version }, ct);
+        return new(customerId, item.Version);
+    }
+
+    private static IReadOnlyList<DeliveryLocationPoint> LocationPoints(CustomerDeliveryLocation? item)
+    {
+        if (item is null) return [];
+        var additional = item.AdditionalLocationsJson is { } json
+            ? JsonSerializer.Deserialize<DeliveryLocationPoint[]>(json) ?? [] : [];
+        return item.MapsUrl is not null || item.Address is not null
+            ? [new("Principal", item.MapsUrl, item.Address), ..additional]
+            : additional;
     }
 
     public Task<DeliveryCommandResponse> CreateTripAsync(CreateDeliveryTripRequest request, AdminActorContext actor, CancellationToken token)
@@ -311,87 +355,140 @@ public sealed class DeliveryManagementService(IDeliveryRepository delivery, IOrd
             ? new { id, request = (object)new { request.OperationId, request.ExpectedVersion, request.ExpectedOrderVersion,
                 request.Quantity, request.Reason, request.Notes, request.RemainderDisposition, request.AcknowledgeOrderChange } }
             : new { id, request = (object)request };
-        return await ExecuteAsync(stage, request.OperationId, payload, actor, async ct =>
+        return await ExecuteAsync(stage, request.OperationId, payload, actor,
+            ct => RecordStageCoreAsync(id, stage, request, actor, manage, reason, notes, ct), token);
+    }
+
+    public async Task<DeliveryCommandResponse> DeliverCustomerAsync(Guid tripId, Guid customerId,
+        DeliverCustomerRequest request, AdminActorContext actor, CancellationToken token)
+    {
+        await RequireTripAsync(tripId, actor, false, false, token);
+        if (request.Lines is not { Count: > 0 } ||
+            request.Lines.Any(line => line is null || line.AssignmentId == Guid.Empty || line.Quantity is null) ||
+            request.Lines.Select(line => line.AssignmentId).Distinct().Count() != request.Lines.Count)
+            throw new ArgumentException("Captura una cantidad para cada partida de la entrega.");
+        foreach (var line in request.Lines) Quantity(line.Quantity!.Value, true);
+        if (request.CollectedAmount.HasValue && collections is null)
+            throw new NotSupportedException("La cobranza requiere persistencia transaccional.");
+        var reason = Optional(request.Reason, 500);
+
+        return await ExecuteAsync("deliver-customer", request.OperationId, new { tripId, customerId, request }, actor, async ct =>
         {
-            var item = await RequireAssignmentAsync(id, actor, manage, ct);
-            Version(item.Version, request.ExpectedVersion);
-            if (item.CommitmentQuantity == 0 && item.CustodyQuantity == 0)
-                Conflict("Esta reserva ya fue liberada. Crea una nueva asignación para continuar el reparto.");
-            var order = await RequireOrderAsync(item.OrderId, request.ExpectedOrderVersion, ct);
-            var line = order.Lines.SingleOrDefault(x => x.Id == item.OrderLineId);
-            if (line is null || line.ProductId != item.ProductId || line.UnitCode != item.UnitCode)
-                Conflict("La identidad de la partida cambió. Solicita revisión al responsable de reparto.");
-            if (item.AcknowledgedOrderVersion != order.Version && !request.AcknowledgeOrderChange)
-                Conflict("El pedido cambió después de asignarlo. Revisa las cantidades y confirma el aviso antes de continuar.");
-            if (item.AcknowledgedOrderVersion != order.Version)
+            var trip = await RequireTripAsync(tripId, actor, false, true, ct);
+            if (trip.DepartedAt is null) Conflict("Inicia el recorrido antes de confirmar la entrega.");
+            var eligible = (await delivery.GetAssignmentsAsync(tripId, ct))
+                .Where(item => item.CustomerId == customerId && item.CustodyQuantity > 0)
+                .ToDictionary(item => item.Id);
+            if (eligible.Count != request.Lines.Count || request.Lines.Any(line => !eligible.ContainsKey(line.AssignmentId)))
+                Conflict("Las partidas de esta parada cambiaron. Revisa la entrega vigente.");
+
+            var anchorId = request.CollectionAssignmentId;
+            if (request.CollectedAmount.HasValue &&
+                (anchorId is null || !eligible.TryGetValue(anchorId.Value, out var anchor) || anchor.PaymentTermCode != "cash_on_delivery"))
+                throw new ArgumentException("Selecciona una partida contraentrega de esta parada para registrar el cobro.");
+            var collectionId = (request.CollectedAmount.HasValue ? anchorId : null) ?? eligible.Values.FirstOrDefault(item => item.PaymentTermCode == "cash_on_delivery")?.Id;
+            var hasDelivery = request.Lines.Any(line => line.Quantity > 0);
+
+            foreach (var line in request.Lines.OrderByDescending(line => line.AssignmentId == collectionId).ThenBy(line => line.AssignmentId))
             {
-                await EventAsync(item.TripId, item.Id, "OrderChangeAcknowledged", null, null,
-                    "Pedido actualizado revisado por el repartidor.", null, actor, ct);
-                item.AcknowledgedOrderVersion = order.Version;
+                var item = eligible[line.AssignmentId];
+                var collect = item.Id == collectionId;
+                var lineReason = line.Quantity != item.CustodyQuantity ? reason : null;
+                var stage = new RecordDeliveryStageRequest(request.OperationId, line.ExpectedVersion, line.ExpectedOrderVersion,
+                    line.Quantity!.Value, Reason: lineReason,
+                    RemainderDisposition: line.Quantity < item.CustodyQuantity ? "unresolved" : null,
+                    AcknowledgeOrderChange: request.AcknowledgeOrderChange,
+                    CollectedAmount: collect ? request.CollectedAmount : null,
+                    CollectionVersion: collect ? request.CollectionVersion : null);
+                await RecordStageCoreAsync(item.Id, "deliver", stage, actor, false, lineReason, null, ct,
+                    recordCollection: collect, hasOtherDeliveries: hasDelivery && line.Quantity == 0);
             }
-            var trip = (await delivery.GetTripAsync(item.TripId, ct))!;
-            decimal previous;
-            if (stage == "count")
-            {
-                if (item.CountedQuantity is not null || item.LoadedQuantity is not null || item.TransferredInQuantity > 0)
-                    Conflict("El conteo ya está registrado. Una corrección requiere al responsable de reparto.");
-                previous = item.CommitmentQuantity;
-                AtMost(request.Quantity, previous);
-                DifferenceReason(request.Quantity, previous, reason);
-                await RecordCountAsync(item, request.Quantity, previous, reason, notes, actor, ct);
-                trip.Version++;
-                return new(item.Id, item.Version);
-            }
-            else if (stage == "load")
-            {
-                if (item.CountedQuantity is null) throw new ArgumentException("Primero registra el conteo.");
-                if (item.LoadedQuantity is not null || item.TransferredInQuantity > 0) Conflict("La carga ya está registrada.");
-                previous = item.CountedQuantity.Value;
-                AtMost(request.Quantity, previous);
-                AtMost(request.Quantity, item.CommitmentQuantity);
-                DifferenceReason(request.Quantity, previous, reason);
-                item.LoadedQuantity = request.Quantity;
-                item.ReleasedQuantity += previous - request.Quantity;
-            }
-            else if (stage == "deliver")
-            {
-                if (item.LoadedQuantity is null && item.TransferredInQuantity <= 0) throw new ArgumentException("Primero confirma la carga.");
-                previous = item.CustodyQuantity;
-                AtMost(request.Quantity, previous);
-                DifferenceReason(request.Quantity, previous, reason);
-                if (request.Quantity == 0 && reason is null) throw new ArgumentException("Indica por qué no se entregó el producto.");
-                if (request.Quantity < previous && request.RemainderDisposition is not ("in-vehicle" or "unresolved"))
-                    throw new ArgumentException("Indica si el producto no entregado sigue en la camioneta o requiere aclaración.");
-                var all = await delivery.GetOrderAssignmentsAsync(item.OrderId, ct);
-                if (all.Where(x => x.OrderLineId == item.OrderLineId).Sum(x => x.DeliveredQuantity) + request.Quantity > line!.Quantity)
-                    Conflict("La entrega acumulada superaría la cantidad vigente del pedido.");
-                item.DeliveredQuantity += request.Quantity;
-                item.HasUnresolvedIncident = request.Quantity < previous && request.RemainderDisposition == "unresolved";
-                if (item.CustodyQuantity == 0) item.HasUnresolvedIncident = false;
-            }
-            else
-            {
-                if (reason is null) throw new ArgumentException("Indica el motivo de la devolución.");
-                if (request.Quantity == 0) throw new ArgumentException("La devolución requiere una cantidad positiva.");
-                previous = item.CustodyQuantity; AtMost(request.Quantity, previous);
-                item.ReturnedQuantity += request.Quantity;
-                item.ReleasedQuantity += request.Quantity;
-                if (item.CustodyQuantity == 0) item.HasUnresolvedIncident = false;
-            }
-            item.Version++; trip.Version++;
-            var movement = await EventAsync(item.TripId, item.Id, stage switch { "load" => "Loaded", "deliver" => "Delivered", _ => "Returned" },
-                request.Quantity, previous, reason, notes, actor, ct);
-            if (stage == "deliver" && collections is not null)
-                await collections.RecordDeliveryAsync(item, trip, order, line!, movement.Id, request.Quantity,
-                    request.CollectedAmount, request.CollectionVersion, actor, manage, ct);
-            if (stage == "load" && previous != request.Quantity)
-                await EventAsync(item.TripId, item.Id, "UnloadedReservationReleased", previous - request.Quantity, null,
-                    reason, "Saldo no cargado disponible para otra vuelta.", actor, ct);
-            if (stage == "deliver" && request.Quantity < previous)
-                await EventAsync(item.TripId, item.Id, request.RemainderDisposition == "in-vehicle" ? "RemainsInVehicle" : "IncidentUnresolved",
-                    previous - request.Quantity, null, reason, notes, actor, ct);
-            return new(item.Id, item.Version);
+            return new(trip.Id, trip.Version);
         }, token);
+    }
+
+    private async Task<DeliveryCommandResponse> RecordStageCoreAsync(Guid id, string stage, RecordDeliveryStageRequest request,
+        AdminActorContext actor, bool manage, string? reason, string? notes, CancellationToken ct,
+        bool recordCollection = true, bool hasOtherDeliveries = false)
+    {
+        var item = await RequireAssignmentAsync(id, actor, manage, ct);
+        Version(item.Version, request.ExpectedVersion);
+        if (item.CommitmentQuantity == 0 && item.CustodyQuantity == 0)
+            Conflict("Esta reserva ya fue liberada. Crea una nueva asignación para continuar el reparto.");
+        var order = await RequireOrderAsync(item.OrderId, request.ExpectedOrderVersion, ct);
+        var line = order.Lines.SingleOrDefault(x => x.Id == item.OrderLineId);
+        if (line is null || line.ProductId != item.ProductId || line.UnitCode != item.UnitCode)
+            Conflict("La identidad de la partida cambió. Solicita revisión al responsable de reparto.");
+        if (item.AcknowledgedOrderVersion != order.Version && !request.AcknowledgeOrderChange)
+            Conflict("El pedido cambió después de asignarlo. Revisa las cantidades y confirma el aviso antes de continuar.");
+        if (item.AcknowledgedOrderVersion != order.Version)
+        {
+            await EventAsync(item.TripId, item.Id, "OrderChangeAcknowledged", null, null,
+                "Pedido actualizado revisado por el repartidor.", null, actor, ct);
+            item.AcknowledgedOrderVersion = order.Version;
+        }
+        var trip = (await delivery.GetTripAsync(item.TripId, ct))!;
+        decimal previous;
+        if (stage == "count")
+        {
+            if (item.CountedQuantity is not null || item.LoadedQuantity is not null || item.TransferredInQuantity > 0)
+                Conflict("El conteo ya está registrado. Una corrección requiere al responsable de reparto.");
+            previous = item.CommitmentQuantity;
+            AtMost(request.Quantity, previous);
+            DifferenceReason(request.Quantity, previous, reason);
+            await RecordCountAsync(item, request.Quantity, previous, reason, notes, actor, ct);
+            trip.Version++;
+            return new(item.Id, item.Version);
+        }
+        else if (stage == "load")
+        {
+            if (item.CountedQuantity is null) throw new ArgumentException("Primero registra el conteo.");
+            if (item.LoadedQuantity is not null || item.TransferredInQuantity > 0) Conflict("La carga ya está registrada.");
+            previous = item.CountedQuantity.Value;
+            AtMost(request.Quantity, previous);
+            AtMost(request.Quantity, item.CommitmentQuantity);
+            DifferenceReason(request.Quantity, previous, reason);
+            item.LoadedQuantity = request.Quantity;
+            item.ReleasedQuantity += previous - request.Quantity;
+        }
+        else if (stage == "deliver")
+        {
+            if (item.LoadedQuantity is null && item.TransferredInQuantity <= 0) throw new ArgumentException("Primero confirma la carga.");
+            previous = item.CustodyQuantity;
+            AtMost(request.Quantity, previous);
+            DifferenceReason(request.Quantity, previous, reason);
+            if (request.Quantity == 0 && reason is null) throw new ArgumentException("Indica por qué no se entregó el producto.");
+            if (request.Quantity < previous && request.RemainderDisposition is not ("in-vehicle" or "unresolved"))
+                throw new ArgumentException("Indica si el producto no entregado sigue en la camioneta o requiere aclaración.");
+            var all = await delivery.GetOrderAssignmentsAsync(item.OrderId, ct);
+            if (all.Where(x => x.OrderLineId == item.OrderLineId).Sum(x => x.DeliveredQuantity) + request.Quantity > line!.Quantity)
+                Conflict("La entrega acumulada superaría la cantidad vigente del pedido.");
+            item.DeliveredQuantity += request.Quantity;
+            item.HasUnresolvedIncident = request.Quantity < previous && request.RemainderDisposition == "unresolved";
+            if (item.CustodyQuantity == 0) item.HasUnresolvedIncident = false;
+        }
+        else
+        {
+            if (reason is null) throw new ArgumentException("Indica el motivo de la devolución.");
+            if (request.Quantity == 0) throw new ArgumentException("La devolución requiere una cantidad positiva.");
+            previous = item.CustodyQuantity; AtMost(request.Quantity, previous);
+            item.ReturnedQuantity += request.Quantity;
+            item.ReleasedQuantity += request.Quantity;
+            if (item.CustodyQuantity == 0) item.HasUnresolvedIncident = false;
+        }
+        item.Version++; trip.Version++;
+        var movement = await EventAsync(item.TripId, item.Id, stage switch { "load" => "Loaded", "deliver" => "Delivered", _ => "Returned" },
+            request.Quantity, previous, reason, notes, actor, ct);
+        if (stage == "deliver" && recordCollection && collections is not null)
+            await collections.RecordDeliveryAsync(item, trip, order, line!, movement.Id, request.Quantity,
+                request.CollectedAmount, request.CollectionVersion, actor, manage, ct, hasOtherDeliveries);
+        if (stage == "load" && previous != request.Quantity)
+            await EventAsync(item.TripId, item.Id, "UnloadedReservationReleased", previous - request.Quantity, null,
+                reason, "Saldo no cargado disponible para otra vuelta.", actor, ct);
+        if (stage == "deliver" && request.Quantity < previous)
+            await EventAsync(item.TripId, item.Id, request.RemainderDisposition == "in-vehicle" ? "RemainsInVehicle" : "IncidentUnresolved",
+                previous - request.Quantity, null, reason, notes, actor, ct);
+        return new(item.Id, item.Version);
     }
 
     public Task<DeliveryCommandResponse> ReleaseAsync(Guid id, ReleaseDeliveryAssignmentRequest request,
@@ -591,11 +688,17 @@ public sealed class DeliveryManagementService(IDeliveryRepository delivery, IOrd
                 if (lines.Length != 0) planned.Add(await MapOrderAsync(order, lines, history, token));
             }
         }
+        var locations = new Dictionary<Guid, IReadOnlyList<DeliveryLocationPoint>>();
+        if (trip.DepartedAt is not null && trip.ClosedAt is null)
+        {
+            foreach (var customerId in assignments.Where(x => x.CustodyQuantity > 0).Select(x => x.CustomerId).Distinct())
+                locations[customerId] = LocationPoints(await delivery.GetLocationAsync(customerId, token));
+        }
         return new(trip.Id, trip.Date, trip.RouteCode, trip.RouteName, trip.TripNumber, trip.DriverUserId,
             trip.DriverName, trip.Status, trip.Version, trip.CreatedAt, trip.ClosedAt, mapped,
             events.Select(e => new DeliveryEventResponse(e.Id, e.AssignmentId,
                 e.Type, e.Quantity, e.PreviousQuantity, e.Reason, e.Notes, e.ActorName, e.OccurredAt)).ToArray(),
-            trip.DepartedAt, planned, CanChangeDriver(trip, assignments));
+            trip.DepartedAt, planned, CanChangeDriver(trip, assignments), locations);
     }
 
     private async Task<DeliveryOrderResponse> MapOrderAsync(Order order, IEnumerable<OrderLine> lines,

@@ -1,5 +1,15 @@
 # Estado vigente de PRODIMT
 
+## Entrega y cobranza por parada
+
+En **Clientes → Editar → Ubicaciones de entrega**, un operador con `customers.manage` registra el enlace de Google Maps y la referencia de cada punto. El chofer consulta los destinos actuales de las paradas asignadas. Con una ubicación, el enlace abre directamente Google Maps. Con varias, el chofer elige el destino por nombre. Las paradas sin enlace omiten el control.
+
+Al confirmar **Iniciar recorrido**, Mi reparto muestra las paradas pendientes, el resumen de productos y un detalle opcional. **Ver entrega** precarga lo disponible para entregar. Una diferencia requiere motivo y el saldo físico queda por aclarar hasta que se regularice. El comentario deja constancia de cambios en camino. El pedido original, los conteos y las cargas conservan sus registros.
+
+Para **Diario contraentrega**, la confirmación muestra el ticket completo del día con los precios fijados en el pedido, el adeudo anterior y el total. El chofer captura lo que efectivamente recibe, incluido cero. Se aplica primero al día, luego al adeudo y el excedente queda a favor. La entrega, el cobro y la referencia de reintento se guardan en la misma transacción. Los clientes a crédito y los que tienen forma de cobro por confirmar se entregan sin captura de efectivo.
+
+Versión validada sobre `4bb9b17b9734`. La migración 22→23 `20261202194814_AddCustomerDeliveryLocations` agrega una columna nullable a la ficha existente. Compilación Angular y .NET correcta. Pruebas locales de dominio y aplicación 551/551, componentes 68/68, navegador con API simulada 44/44 y API con SQL Server 2022 aislado 114/114. El salto 22→23 conservó el enlace, la dirección y la versión de una ubicación previa. La confirmación de apertura en la app instalada requiere un teléfono. La versión activa se confirma con el reporte del instalador del VPS.
+
 ## Cobranza instalada — 22 migraciones
 
 El reporte del usuario confirma `updated/completed` con aplicación `ccc4193301043ec1935fb575d516319598fe94d0`, instalador `collections-preservation-v2`, ambos releases `collections-ccc419330104` y 22 migraciones. Los cuatro hashes DLL coinciden exactamente con el payload. Salud, esquema, frontend y respaldo verificados; configuración, tablas previas, permisos y autenticación conservados; `recovery_pending=false`. [Evidencia instalada](../validation/2026-11-22-cobranza-installed.md). La aceptación funcional en cuentas de chofer y Mostrador sigue pendiente. [El rechazo anterior y su corrección v2](../validation/2026-11-22-cobranza-metadata-v2.md) conservan su alcance histórico.

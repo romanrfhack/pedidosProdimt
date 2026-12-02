@@ -37,11 +37,14 @@ export interface DeliveryEvent {
   previousQuantity: number | null; reason: string | null; notes: string | null;
   actorName: string | null; occurredAt: string;
 }
+export interface DeliveryLocationPoint { name: string; mapsUrl: string | null; address: string | null; }
+export interface CustomerDeliveryLocations { version: number; locations: DeliveryLocationPoint[]; }
 export interface DeliveryTrip {
   id: string; date: string; routeCode: string; routeName: string; tripNumber: number;
   driverUserId: string; driverName: string; status: string; version: number;
   createdAt: string; closedAt: string | null; assignments: DeliveryAssignment[]; events: DeliveryEvent[];
   departedAt?: string | null; plannedOrders?: DeliveryOrder[]; canChangeDriver?: boolean;
+  customerLocations?: Record<string, DeliveryLocationPoint[]>;
 }
 export interface DeliveryDashboard {
   date: string; routes: DeliveryRoute[]; drivers: DeliveryDriver[]; trips: DeliveryTrip[]; orders: DeliveryOrder[];
@@ -75,6 +78,15 @@ export class DeliveryApiService {
   }
   getTrip(id: string, management: boolean): Observable<DeliveryTrip> {
     return this.http.get<DeliveryTrip>(`${environment.apiBaseUrl}${management ? '/api/admin/delivery' : '/api/delivery'}/trips/${encodeURIComponent(id)}`);
+  }
+  getCustomerLocations(customerId: string): Observable<CustomerDeliveryLocations> {
+    return this.http.get<CustomerDeliveryLocations>(this.customerLocationsUrl(customerId));
+  }
+  saveCustomerLocations(customerId: string, request: { operationId: string; expectedVersion: number; locations: DeliveryLocationPoint[] }): Observable<DeliveryCommandResult> {
+    return this.http.put<DeliveryCommandResult>(this.customerLocationsUrl(customerId), request);
+  }
+  private customerLocationsUrl(customerId: string): string {
+    return environment.apiBaseUrl + '/api/admin/customers/' + encodeURIComponent(customerId) + '/delivery-locations';
   }
   execute(command: DeliveryPendingCommand): Observable<DeliveryCommandResult> {
     // Replays only commands from this module, without persisting tokens or accepting arbitrary URLs.

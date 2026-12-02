@@ -4,7 +4,7 @@ import { ChangeDetectorRef, Component, DestroyRef, ElementRef, ViewChild, inject
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { Subscription, catchError, of, switchMap, timeout } from 'rxjs';
-import { DeliveryApiService, DeliveryAssignment, DeliveryDashboard, DeliveryInstructions, DeliveryLine, DeliveryOrder,
+import { DeliveryApiService, DeliveryAssignment, DeliveryDashboard, DeliveryInstructions, DeliveryLine, DeliveryLocationPoint, DeliveryOrder,
   DeliveryPendingCommand, DeliveryRoute, DeliveryTrip, safeDeliveryMapsUrl } from './delivery-api.service';
 import { priceText } from './commercial-catalog-api.service';
 import { AuthService } from './auth.service';
@@ -18,6 +18,7 @@ import { DeliveryCollectionsComponent } from './delivery-collections.component';
 type EditorKind = 'count' | 'planned-count' | 'load' | 'deliver' | 'return' | 'route' | 'day-driver' | 'trip'
   | 'assign' | 'location' | 'depart' | 'close' | 'transfer' | 'adjust' | 'release' | 'instructions';
 interface DeliveryEditor {
+  deliveryLines: CustomerDeliveryLine[] | null;
   kind: EditorKind; title: string; operationId: string; assignment: DeliveryAssignment | null;
   order: DeliveryOrder | null; line: DeliveryLine | null; route: DeliveryRoute | null;
   quantity: number | null; reason: string; notes: string; remainderDisposition: string;
@@ -27,6 +28,10 @@ interface DeliveryEditor {
   locked: boolean; command: DeliveryPendingCommand | null;
   collectionPreview: CollectionPreview | null; collectionAmount: string; collectionDirty: boolean;
   collectionLoading: boolean; collectionError: string | null;
+}
+interface CustomerDeliveryLine {
+  assignment: DeliveryAssignment;
+  quantity: number | null;
 }
 interface DeliveryStop {
   orderId: string; customerName: string; position: number | null;
@@ -59,7 +64,7 @@ interface DriverBatch {
 @Component({
   selector: 'app-delivery-workspace', imports: [FormsModule, NgTemplateOutlet, RouterLink, AdminOrderingSchedulesComponent, DeliveryRouteCustomersComponent, DeliveryCollectionsComponent],
   templateUrl: './delivery-workspace.component.html',
-  styleUrls: ['./delivery-workspace.component.css', './delivery-trip.component.css', './delivery-dialog.component.css', './driver-stages.component.css', './delivery-collection-editor.css']
+  styleUrls: ['./delivery-workspace.component.css', './delivery-trip.component.css', './delivery-dialog.component.css', './driver-stages.component.css', './delivery-collection-editor.css', './delivery-on-route.css']
 })
 export class DeliveryWorkspaceComponent {
   private readonly api = inject(DeliveryApiService);
@@ -298,6 +303,35 @@ export class DeliveryWorkspaceComponent {
     this.showAllCustomers = true;
   }
 
+  protected customerMapLinks(customer: DriverCustomer): DeliveryLocationPoint[] {
+    const stored = this.trip?.customerLocations?.[customer.id];
+    const snapshot = customer.stops[0].reference;
+    return (stored ?? [{ name: 'Principal', mapsUrl: snapshot.mapsUrl, address: snapshot.address }])
+      .flatMap(point => {
+        const mapsUrl = safeDeliveryMapsUrl(point.mapsUrl);
+        return mapsUrl ? [{ ...point, mapsUrl }] : [];
+      });
+  }
+
+  protected openCustomerDelivery(customer: DriverCustomer): void {
+    if (!this.onRoute || !this.canOperate) return;
+    const lines = customer.lines.flatMap(item => item.assignment ? [{
+      assignment: item.assignment, quantity: this.deliverableQuantity(item.assignment)
+    }] : []);
+    const anchor = lines.find(line => line.assignment.paymentTermCode === 'cash_on_delivery') ?? lines[0];
+    if (anchor) this.open('deliver', anchor.assignment, null, null, null, lines);
+  }
+
+  protected deliverableQuantity(assignment: DeliveryAssignment): number {
+    return Math.min(assignment.custodyQuantity, assignment.pendingQuantity);
+  }
+
+  private get collectionQuantity(): number | null {
+    const editor = this.editor;
+    if (editor?.deliveryLines)
+      return editor.deliveryLines.find(item => item.assignment.id === editor.assignment?.id)?.quantity ?? null;
+    return editor?.quantity ?? null;
+  }
   protected useDriverAction(customer: DriverCustomer): void {
     if (customer.lines.length === 1) {
       const { kind, assignment, order, line } = customer.lines[0];
@@ -380,6 +414,7 @@ export class DeliveryWorkspaceComponent {
     });
   }
   protected get routeCodes(): string[] { return [...new Set([...(this.dashboard?.routes.map(route => route.code) ?? []), ...(this.dashboard?.orders.map(order => order.routeCode).filter((code): code is string => !!code) ?? [])])].sort(); }
+  protected get onRoute(): boolean { return !this.management && !!this.trip?.departedAt && !this.closed; }
   protected get closed(): boolean { return !!this.trip?.closedAt || this.trip?.status.toLowerCase() === 'closed'; }
   protected get canOperate(): boolean { return this.canManageTrip && !this.closed && !this.recovery && !this.storageError; }
   protected get canDepart(): boolean {
@@ -496,7 +531,7 @@ export class DeliveryWorkspaceComponent {
   protected get quantityLimit(): number {
     const assignment = this.editor?.assignment;
     if (this.editor?.kind === 'load' && assignment) return Math.min(assignment.countedQuantity ?? 0, Math.max(0, assignment.assignedQuantity - assignment.releasedQuantity));
-    if (this.editor?.kind === 'deliver' && assignment) return Math.min(assignment.custodyQuantity, assignment.pendingQuantity);
+    if (this.editor?.kind === 'deliver' && assignment) return this.deliverableQuantity(assignment);
     return this.expectedQuantity;
   }
   protected get expectedQuantity(): number {
@@ -510,12 +545,22 @@ export class DeliveryWorkspaceComponent {
       default: return 0;
     }
   }
-  protected get hasDifference(): boolean { return !!this.editor && ['count', 'planned-count', 'load', 'deliver'].includes(this.editor.kind) && this.editor.quantity !== null && this.editor.quantity !== this.expectedQuantity; }
-  protected get deliveryRemainder(): number { return this.editor?.kind === 'deliver' && this.editor.quantity !== null ? Math.max(0, this.expectedQuantity - this.editor.quantity) : 0; }
+  protected get hasDifference(): boolean {
+    if (this.editor?.deliveryLines)
+      return this.editor.deliveryLines.some(line => line.quantity !== null && line.quantity !== line.assignment.custodyQuantity);
+    return !!this.editor && ['count', 'planned-count', 'load', 'deliver'].includes(this.editor.kind) && this.editor.quantity !== null && this.editor.quantity !== this.expectedQuantity;
+  }
+  protected get deliveryRemainder(): number { return this.editor?.kind === 'deliver' && !this.editor.deliveryLines && this.editor.quantity !== null ? Math.max(0, this.expectedQuantity - this.editor.quantity) : 0; }
+  protected get needsOrderAcknowledgement(): boolean {
+    const editor = this.editor;
+    if (editor?.deliveryLines) return editor.deliveryLines.some(line => line.assignment.hasOrderChanges);
+    return !!editor?.assignment?.hasOrderChanges && ['count', 'load', 'deliver', 'return'].includes(editor.kind);
+  }
   protected get reasonRequired(): boolean { return this.hasDifference || !!this.editor && ['return', 'adjust', 'transfer', 'release', 'instructions', 'day-driver'].includes(this.editor.kind); }
-  protected get quantityRequired(): boolean { return !!this.editor && ['count', 'planned-count', 'load', 'deliver', 'return', 'assign', 'transfer', 'adjust'].includes(this.editor.kind); }
+  protected get quantityRequired(): boolean { return !!this.editor && !this.editor.deliveryLines && ['count', 'planned-count', 'load', 'deliver', 'return', 'assign', 'transfer', 'adjust'].includes(this.editor.kind); }
   protected get quantityUnit(): string { return unitLabel(this.editor?.assignment?.unitCode ?? this.editor?.line?.unitCode); }
   protected get submitLabel(): string {
+    if (this.editor?.deliveryLines) return 'Confirmar entrega total';
     return ({ count: 'Guardar conteo', 'planned-count': 'Guardar conteo', load: 'Confirmar carga', deliver: 'Guardar entrega',
       return: 'Guardar devolución', route: 'Guardar ruta', 'day-driver': 'Guardar chofer del día', trip: 'Crear vuelta',
       assign: 'Confirmar asignación', location: 'Guardar ubicación', depart: 'Confirmar salida', close: 'Cerrar vuelta',
@@ -523,14 +568,14 @@ export class DeliveryWorkspaceComponent {
     } as Record<string, string>)[this.editor?.kind || ''] || 'Guardar';
   }
 
-  protected open(kind: EditorKind, assignment: DeliveryAssignment | null = null, order: DeliveryOrder | null = null, line: DeliveryLine | null = null, route: DeliveryRoute | null = null): void {
+  protected open(kind: EditorKind, assignment: DeliveryAssignment | null = null, order: DeliveryOrder | null = null, line: DeliveryLine | null = null, route: DeliveryRoute | null = null, deliveryLines: CustomerDeliveryLine[] | null = null): void {
     if (this.saving || this.editor || this.recovery || this.loading || this.storageError) return;
     const titles: Record<EditorKind, string> = { count: 'Registrar conteo', 'planned-count': 'Registrar conteo', load: 'Confirmar carga',
       deliver: 'Registrar entrega', return: 'Registrar devolución', route: route ? 'Editar ruta' : 'Nueva ruta',
       'day-driver': this.dayDriverLabel, trip: 'Nueva vuelta', assign: 'Asignar a vuelta', location: 'Ubicación del cliente',
       depart: 'Iniciar recorrido', close: 'Cerrar vuelta', transfer: 'Transferir carga', adjust: 'Corregir un registro de reparto',
       release: 'Liberar reserva', instructions: 'Actualizar indicaciones de entrega' };
-    this.editor = { kind, title: titles[kind], operationId: crypto.randomUUID(), assignment, order, line, route, quantity: null,
+    this.editor = { kind, deliveryLines, title: deliveryLines ? 'Entrega de ' + assignment?.customerName : titles[kind], operationId: crypto.randomUUID(), assignment, order, line, route, quantity: null,
       reason: '', notes: '', remainderDisposition: '', routeCode: route?.code ?? this.routeCodes[0] ?? '', routeName: route?.name ?? '',
       driverUserId: (kind === 'day-driver' ? route?.dayDriverUserId : route?.defaultDriverUserId) ?? '',
       tripNumber: 1, targetTripId: '', mapsUrl: order?.mapsUrl ?? '', address: order?.address ?? '',
@@ -566,7 +611,8 @@ export class DeliveryWorkspaceComponent {
     this.editor.collectionAmount = '0';
     this.editor.collectionDirty = true;
   }
-  protected deliveryQuantityChanged(): void {
+  protected deliveryQuantityChanged(line?: CustomerDeliveryLine): void {
+    if (line && line.assignment.id !== this.editor?.assignment?.id) return;
     if (!this.collectionEnabled) return;
     this.cancelCollectionPreview();
     if (!this.editor) return;
@@ -579,7 +625,8 @@ export class DeliveryWorkspaceComponent {
     this.cancelCollectionPreview();
     const editor = this.editor;
     if (!this.collectionEnabled || !editor?.assignment || editor.locked) return;
-    if (editor.quantity === null || !Number.isFinite(editor.quantity) || editor.quantity < 0 || editor.quantity > this.quantityLimit) {
+    const quantity = this.collectionQuantity;
+    if (quantity === null || !Number.isFinite(quantity) || quantity < 0 || quantity > this.quantityLimit) {
       editor.collectionLoading = false;
       editor.collectionPreview = null;
       editor.collectionError = 'Captura primero una cantidad de entrega válida.';
@@ -588,7 +635,7 @@ export class DeliveryWorkspaceComponent {
     const generation = ++this.collectionGeneration;
     editor.collectionLoading = true;
     editor.collectionError = null;
-    this.collectionRead = this.collections.preview(editor.assignment.id, editor.quantity, this.management).pipe(timeout(15_000)).subscribe({
+    this.collectionRead = this.collections.preview(editor.assignment.id, quantity, this.management).pipe(timeout(15_000)).subscribe({
       next: preview => {
         if (this.editor !== editor || generation !== this.collectionGeneration) return;
         editor.collectionPreview = preview;
@@ -671,24 +718,24 @@ export class DeliveryWorkspaceComponent {
       return null;
     }
     if (this.deliveryRemainder > 0 && !editor.remainderDisposition) { editor.error = 'Indica dónde quedó el producto cargado que no se entregó.'; return null; }
-    if (editor.assignment?.hasOrderChanges && ['count', 'load', 'deliver', 'return'].includes(editor.kind) && !editor.acknowledgeOrderChange) { editor.error = 'Revisa y reconoce los cambios del pedido antes de continuar.'; return null; }
+    if (this.needsOrderAcknowledgement && !editor.acknowledgeOrderChange) { editor.error = 'Revisa y reconoce los cambios del pedido antes de continuar.'; return null; }
     const trip = this.trip;
     let path = '', method: 'POST' | 'PUT' = 'POST', fields: Record<string, unknown> = {};
     const assignment = editor.assignment;
-    if (['count', 'planned-count', 'load', 'deliver', 'return'].includes(editor.kind)) {
+    if (editor.deliveryLines && assignment && trip) {
+      if (editor.deliveryLines.some(line => line.quantity === null || !Number.isFinite(line.quantity) || line.quantity < 0
+        || line.quantity > this.deliverableQuantity(line.assignment))) {
+        editor.error = 'Revisa la cantidad entregada de cada producto. Debe estar entre cero y lo disponible del pedido.';
+        return null;
+      }
+      path = `${this.deliveryPath}/trips/${trip.id}/customers/${assignment.customerId}/deliver`;
+      fields = { lines: editor.deliveryLines.map(({ assignment: line, quantity }) => ({
+        assignmentId: line.id, expectedVersion: line.version, expectedOrderVersion: line.currentOrderVersion, quantity
+      })), reason: editor.reason.trim() || null, acknowledgeOrderChange: editor.acknowledgeOrderChange };
+    } else if (['count', 'planned-count', 'load', 'deliver', 'return'].includes(editor.kind)) {
       const request = this.stageRequest(editor, trip, editor);
       if (!request) { editor.error = 'No se pudo preparar la operación. Actualiza el reparto.'; return null; }
       ({ path, fields } = request);
-      if (editor.kind === 'deliver' && this.collectionEnabled) {
-        const preview = editor.collectionPreview;
-        if (!preview || editor.collectionLoading || editor.collectionError) { editor.error = 'Consulta el saldo del cliente antes de guardar la entrega.'; return null; }
-        if (preview.paymentTermCode === 'cash_on_delivery') {
-          const amount = parseCollectionAmount(editor.collectionAmount);
-          if (amount === null) { editor.error = 'Captura un importe cobrado mayor o igual a cero, con máximo dos decimales.'; return null; }
-          fields['collectedAmount'] = amount;
-          fields['collectionVersion'] = preview.version;
-        }
-      }
     } else if (editor.kind === 'route') {
       if (!editor.routeCode.trim() || !editor.routeName.trim()) { editor.error = 'Indica el código y el nombre de la ruta.'; return null; }
       path = '/api/admin/delivery/routes'; fields = { code: editor.routeCode.trim(), name: editor.routeName.trim(), defaultDriverUserId: editor.driverUserId || null, expectedVersion: editor.route?.version ?? null, isActive: editor.isActive };
@@ -723,10 +770,21 @@ export class DeliveryWorkspaceComponent {
     } else if (editor.kind === 'release' && assignment) {
       path = `/api/admin/delivery/assignments/${assignment.id}/release`; fields = { expectedVersion: assignment.version, reason: editor.reason.trim() };
     } else { editor.error = 'No se pudo preparar la operación. Actualiza el reparto.'; return null; }
+    if (this.collectionEnabled) {
+      const preview = editor.collectionPreview;
+      if (!preview) { editor.error = 'Consulta el saldo del cliente antes de guardar la entrega.'; return null; }
+      if (preview.paymentTermCode === 'cash_on_delivery') {
+        const amount = parseCollectionAmount(editor.collectionAmount);
+        if (amount === null) { editor.error = 'Captura un importe cobrado mayor o igual a cero, con máximo dos decimales.'; return null; }
+        fields['collectedAmount'] = amount;
+        fields['collectionVersion'] = preview.version;
+        if (editor.deliveryLines) fields['collectionAssignmentId'] = assignment?.id;
+      }
+    }
     return { operationId: editor.operationId, path, method, body: { operationId: editor.operationId, ...fields }, title: editor.title,
       management: this.management, tripId: trip?.id ?? null, summary: [this.dashboard?.date,
         trip && editor.kind !== 'day-driver' ? this.tripLabel(trip) : null,
-        assignment?.customerName ?? editor.order?.customerName ?? editor.routeName, assignment?.productName ?? editor.line?.productName,
+        assignment?.customerName ?? editor.order?.customerName ?? editor.routeName, editor.deliveryLines ? `${editor.deliveryLines.length} partidas` : assignment?.productName ?? editor.line?.productName,
         this.quantityRequired ? `${this.quantity(editor.quantity)} ${this.quantityUnit}` : ''].filter(Boolean).join(' · ') };
   }
 
@@ -796,6 +854,16 @@ export class DeliveryWorkspaceComponent {
           const assignment = value.trips.flatMap(trip => trip.assignments).find(item => item.id === editor.assignment?.id);
           if (!assignment) { editor.error = 'La asignación ya no está disponible. Conservamos tu captura para revisarla con el responsable.'; this.detector.detectChanges(); return; }
           editor.assignment = assignment;
+        }
+        if (editor.deliveryLines) {
+          const fresh = this.trip?.assignments.filter(line => line.customerId === editor.assignment?.customerId && line.custodyQuantity > 0) ?? [];
+          const byId = new Map(fresh.map(line => [line.id, line]));
+          if (fresh.length !== editor.deliveryLines.length || editor.deliveryLines.some(line => !byId.has(line.assignment.id))) {
+            editor.error = 'Cambió la lista de productos de esta parada. Cierra esta captura y abre la entrega actual.';
+            this.detector.detectChanges();
+            return;
+          }
+          for (const line of editor.deliveryLines) line.assignment = byId.get(line.assignment.id)!;
         }
         if (editor.order) {
           const orders = editor.kind === 'planned-count' ? this.trip?.plannedOrders ?? [] : value.orders;

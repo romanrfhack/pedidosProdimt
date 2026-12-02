@@ -4,6 +4,8 @@ using System.Net.Http.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Prodimt.Pedidos.Application.Auth;
 using Prodimt.Pedidos.Application.Collections;
 using Prodimt.Pedidos.Application.Delivery;
@@ -19,6 +21,7 @@ namespace Prodimt.Pedidos.SqlServer.Tests;
 public sealed class CollectionsSqlTests(SqlServerFixture database)
 {
     private const string Password = "Synthetic-collections-test-2026!";
+    private const string CollectionsMigration = "20261122201338_AddDeliveryCollections";
     private const string MachineMigration = "20261117145405_AddMachineWorkspace";
     private static readonly DateOnly ServiceDate = new(2026, 10, 24);
 
@@ -49,7 +52,7 @@ public sealed class CollectionsSqlTests(SqlServerFixture database)
 
             await using (var upgraded = isolated.CreateDbContext())
             {
-                await upgraded.Database.MigrateAsync();
+                await upgraded.GetService<IMigrator>().MigrateAsync(CollectionsMigration);
                 var migrations = (await upgraded.Database.GetAppliedMigrationsAsync()).ToArray();
                 Assert.Equal(22, migrations.Length);
                 Assert.Equal(MachineMigration, migrations[^2]);
@@ -92,7 +95,7 @@ public sealed class CollectionsSqlTests(SqlServerFixture database)
                     END CATCH;
                     REVERT;
                     """);
-                await upgraded.Database.MigrateAsync();
+                await upgraded.GetService<IMigrator>().MigrateAsync(CollectionsMigration);
                 Assert.Equal(22, (await upgraded.Database.GetAppliedMigrationsAsync()).Count());
             }
         }
@@ -127,7 +130,7 @@ public sealed class CollectionsSqlTests(SqlServerFixture database)
             }
 
             await using var upgraded = isolated.CreateDbContext();
-            await upgraded.Database.MigrateAsync();
+            await upgraded.GetService<IMigrator>().MigrateAsync(CollectionsMigration);
             Assert.Equal(22, (await upgraded.Database.GetAppliedMigrationsAsync()).Count());
             var retainedRoles = await upgraded.SecurityRoles
                 .Where(x => x.Id == firstRoleId || x.Id == secondRoleId).ToArrayAsync();
@@ -185,7 +188,7 @@ public sealed class CollectionsSqlTests(SqlServerFixture database)
 
             await using (var attempted = isolated.CreateDbContext())
             {
-                var error = await Assert.ThrowsAsync<SqlException>(() => attempted.Database.MigrateAsync());
+                var error = await Assert.ThrowsAsync<SqlException>(() => attempted.GetService<IMigrator>().MigrateAsync(CollectionsMigration));
                 Assert.Equal(51023, error.Number);
             }
             await using var unchanged = isolated.CreateDbContext();
@@ -330,6 +333,109 @@ public sealed class CollectionsSqlTests(SqlServerFixture database)
             "/api/admin/collections/cashier?date=2026-10-24&routeCode=" + scene.RouteCode))!.Trips.Single();
         Assert.Equal(0m, after.PendingAmount);
         Assert.Equal(80m, after.ReceivedAmount);
+    }
+
+    [Fact]
+    public async Task LocationsMigrationRetainsPreviouslySavedPrimaryAddress()
+    {
+        var isolated = new SqlServerFixture { InitialMigration = CollectionsMigration };
+        try
+        {
+            await isolated.InitializeAsync();
+            var catalog = await isolated.CreateCatalogAsync();
+            const string url = "https://maps.app.goo.gl/example";
+            const string address = "Ubicación previa";
+            await using (var before = isolated.CreateDbContext())
+            {
+                await before.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO dbo.CustomerDeliveryLocations (CustomerId, MapsUrl, Address, Version)
+                    VALUES ({catalog.CustomerId}, {url}, {address}, 6)
+                    """);
+            }
+
+            await using var upgraded = isolated.CreateDbContext();
+            await upgraded.Database.MigrateAsync();
+            var migration = (await upgraded.Database.GetAppliedMigrationsAsync()).Last();
+            Assert.Equal("20261202194814_AddCustomerDeliveryLocations", migration);
+            var location = await upgraded.CustomerDeliveryLocations.SingleAsync(x => x.CustomerId == catalog.CustomerId);
+            Assert.Equal(url, location.MapsUrl);
+            Assert.Equal(address, location.Address);
+            Assert.Equal(6, location.Version);
+            Assert.Null(location.AdditionalLocationsJson);
+        }
+        finally
+        {
+            await isolated.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task DepartedCustomerReceivesCurrentLocationsAndSavesOnePaymentAcrossTwoLines()
+    {
+        var scene = await SeedAsync();
+        Guid secondId;
+        int orderVersion;
+        await using (var seed = database.CreateDbContext())
+        {
+            var first = await seed.DeliveryAssignments.SingleAsync(x => x.Id == scene.AssignmentId);
+            var order = await seed.Orders.Include(x => x.Lines).SingleAsync(x => x.Id == first.OrderId);
+            var product = Product.Create("Producto adicional " + scene.RouteCode, null);
+            product.SetUnitCode("kg");
+            var line = new OrderLine { Id = Guid.NewGuid(), ProductId = product.Id, ProductNameSnapshot = product.Name,
+                UnitCode = "kg", Quantity = 4, RequiresMachine = false, UnitPriceSnapshot = 5m, CurrencyCodeSnapshot = "MXN" };
+            order.ReplaceLines([..order.Lines, line]);
+            first.AcknowledgedOrderVersion = orderVersion = order.Version;
+            secondId = Guid.NewGuid();
+            seed.AddRange(product, line, new DeliveryAssignment
+            {
+                Id = secondId, TripId = scene.TripId, OrderId = order.Id, OrderLineId = line.Id, ProductId = product.Id,
+                ProductName = product.Name, UnitCode = "kg", CustomerId = first.CustomerId, CustomerName = first.CustomerName,
+                SequenceNumber = order.SequenceNumber, RequestedQuantity = 4, AssignedQuantity = 4, CountedQuantity = 4, LoadedQuantity = 4,
+                AcknowledgedOrderVersion = orderVersion, PaymentTermCode = first.PaymentTermCode
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        await using var host = database.CreateFactory();
+        using var driver = await LoginAsync(host, scene.DriverUserName);
+        using var outsider = await LoginAsync(host, scene.OtherDriverUserName);
+        using var admin = await SqlServerFixture.CreateAdminClientAsync(host);
+        var tripPath = $"/api/delivery/trips/{scene.TripId}";
+        var locationsPath = $"/api/admin/customers/{scene.CustomerId}/delivery-locations";
+        using var forbidden = await driver.GetAsync(locationsPath);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        await PostAsync<DeliveryCommandResponse>(driver, tripPath + "/depart", new DepartDeliveryTripRequest(Guid.NewGuid(), 1));
+        DeliveryLocationPoint[] points =
+        [
+            new("Principal", "https://maps.app.goo.gl/principal", "Entrada"),
+            new("Sucursal", "https://maps.app.goo.gl/sucursal", null)
+        ];
+        using var savedLocations = await admin.PutAsJsonAsync(locationsPath,
+            new SaveCustomerDeliveryLocationsRequest(Guid.NewGuid(), 0, points));
+        savedLocations.EnsureSuccessStatusCode();
+        var trip = (await driver.GetFromJsonAsync<DeliveryTripResponse>(tripPath))!;
+        Assert.Equal(points, trip.CustomerLocations![scene.CustomerId]);
+
+        var preview = (await driver.GetFromJsonAsync<CollectionPreviewResponse>(
+            $"/api/delivery/assignments/{scene.AssignmentId}/collection-preview?quantity=8"))!;
+        Assert.Equal(120m, preview.SuggestedAmount);
+        var request = new DeliverCustomerRequest(Guid.NewGuid(),
+            [new(scene.AssignmentId, 1, orderVersion, 8), new(secondId, 1, orderVersion, 4)],
+            "Dos kilos pendientes", CollectionAssignmentId: scene.AssignmentId, CollectedAmount: 70, CollectionVersion: preview.Version);
+        var deliveryPath = $"{tripPath}/customers/{scene.CustomerId}/deliver";
+        using var wrongDriver = await outsider.PostAsJsonAsync(deliveryPath, request);
+        Assert.Equal(HttpStatusCode.Forbidden, wrongDriver.StatusCode);
+        using var conflict = await driver.PostAsJsonAsync(deliveryPath,
+            request with { Lines = [request.Lines[0], request.Lines[1] with { ExpectedVersion = 0 }] });
+        Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+        Assert.False((await PostAsync<DeliveryCommandResponse>(driver, deliveryPath, request)).Replayed);
+        Assert.True((await PostAsync<DeliveryCommandResponse>(driver, deliveryPath, request)).Replayed);
+        await using var check = database.CreateDbContext();
+        var delivered = await check.DeliveryAssignments.Where(x => x.TripId == scene.TripId).ToArrayAsync();
+        Assert.Equal(8, delivered.Single(x => x.Id == scene.AssignmentId).DeliveredQuantity);
+        Assert.Equal(4, delivered.Single(x => x.Id == secondId).DeliveredQuantity);
+        Assert.Equal(70m, (await check.Set<CollectionPayment>().SingleAsync(x => x.TripId == scene.TripId)).Amount);
+        Assert.Equal(2, await check.DeliveryEvents.CountAsync(x => x.TripId == scene.TripId && x.Type == "Delivered"));
     }
 
     private async Task<Scene> SeedAsync()

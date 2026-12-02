@@ -23,6 +23,13 @@ public sealed class CollectionsPermissionTests
     public void CollectionsRoutesRequireExplicitCapabilities(string method, string path, string expected)
         => Assert.Equal(expected, AdminPermissionMiddleware.RequiredPermission(method, path));
 
+    [Theory]
+    [InlineData("GET")]
+    [InlineData("PUT")]
+    public void DeliveryLocationsRequireCustomerManagement(string method)
+        => Assert.Equal(["customers.manage"], AdminPermissionMiddleware.AcceptedPermissions(method,
+            "/api/admin/customers/" + CustomerId + "/delivery-locations"));
+
     [Fact]
     public void ReceiptWritesRequireReceiveInsteadOfReadOrDriverWork()
     {
