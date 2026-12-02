@@ -82,14 +82,18 @@ def collect_runtime(files, part, directory, installer):
         files[part + '/' + name] = raw
 
 
+def source_base_migrations():
+    return sorted(path.stem for path in (ROOT / 'src/Prodimt.Pedidos.Infrastructure/Persistence/Migrations')
+                    .glob('*.cs') if not path.stem.endswith('.Designer') and re.fullmatch(r'\d{14}_[A-Za-z0-9_]+', path.stem)
+                    and path.stem != MIGRATION)
+
+
 def build(backend, frontend, migration, output, source, base_backend=BASE_RELEASE, base_frontend=BASE_RELEASE):
     validate_source(source)
     installer = helper('install-collections-update.py')
     if (base_backend, base_frontend) != (BASE_RELEASE, BASE_RELEASE):
         raise ValueError('base_release_unexpected')
-    before = sorted(path.stem for path in (ROOT / 'src/Prodimt.Pedidos.Infrastructure/Persistence/Migrations')
-                    .glob('*.cs') if not path.stem.endswith('.Designer') and re.fullmatch(r'\d{14}_[A-Za-z0-9_]+', path.stem)
-                    and path.stem != MIGRATION)
+    before = source_base_migrations()
     if tuple(before) != installer.BASE_MIGRATIONS:
         raise ValueError('base_migration_history_unexpected')
     files = {

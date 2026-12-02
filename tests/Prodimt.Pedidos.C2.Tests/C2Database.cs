@@ -126,8 +126,8 @@ public sealed class C2Database(C2Configuration configuration) : IAsyncDisposable
             await db.Database.ExecuteSqlInterpolatedAsync($"EXEC sys.sp_addextendedproperty @name=N'C2Owner', @value={configuration.RunId}");
             await db.Database.MigrateAsync();
             var migrations = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
-            Assert.Equal(22, migrations.Length);
-            Assert.EndsWith("_AddDeliveryCollections", migrations[^1], StringComparison.Ordinal);
+            Assert.Equal(23, migrations.Length);
+            Assert.Equal("20261202194814_AddCustomerDeliveryLocations", migrations[^1]);
             var admin = AdminUser.Create("c2-admin", "Administración C2 sintética", new PasswordHashService().HashPassword(Password), Clock.Now);
             db.AdminUsers.Add(admin);
             db.SecurityUserRoles.Add(new() { UserId = admin.Id, RoleId = SecurityDefaults.AdministratorRoleId });

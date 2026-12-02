@@ -196,6 +196,10 @@ class CollectionsBuilderAndWslTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name)
+        # The fixture builds the historical Cobranza package against its pinned source history.
+        source_migrations = patch.object(B, "source_base_migrations", return_value=list(I.BASE_MIGRATIONS))
+        source_migrations.start()
+        self.addCleanup(source_migrations.stop)
 
     def builds(self):
         backend = self.folder / "backend"
