@@ -36,6 +36,10 @@
   border-color: #173b3f;
 }
 
+.driver-stage:disabled[aria-describedby="delivery-departure-required"] {
+  cursor: not-allowed;
+}
+
 .driver-stage-count,
 .driver-batch-count {
   padding: 2px 4px;

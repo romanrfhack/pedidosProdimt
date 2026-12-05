@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { deliveryDate, deliveryFixture, partialAssignmentId, secondDeliveryTripId } from '../delivery-fixture';
+import { deliveryDate, deliveryFixture, deliveryTripId, partialAssignmentId, secondDeliveryTripId } from '../delivery-fixture';
 
 type Fixture = ReturnType<typeof deliveryFixture>;
 const api = 'http://127.0.0.1:5088';
@@ -32,55 +32,72 @@ async function board(page: Page, state: Fixture, admin = false) {
   await expect(page.getByTestId('delivery-page')).toBeVisible();
 }
 
-async function openDelivery(page: Page) {
-  await stage(page, 'Entrega').click();
-  await customerRow(page, partialCustomer).getByRole('button', { name: `Registrar entrega para ${partialCustomer}`, exact: true }).click();
-  const dialog = activeDialog(page);
-  await expect(dialog.getByLabel('Cantidad (kg)', { exact: true })).toHaveValue('25');
-  return dialog;
+async function openDelivery(page: Page, customer = partialCustomer) {
+  await page.getByRole('button', { name: `Ver entrega de ${customer}`, exact: true }).click();
+  return activeDialog(page);
+}
+
+const partialQuantity = (page: Page) => activeDialog(page).getByLabel('Cantidad entregada de Tortilla demo, pedido 1', { exact: true });
+const confirmDelivery = (page: Page) => activeDialog(page).getByRole('button', { name: 'Confirmar entrega total', exact: true });
+
+async function depart(page: Page) {
+  await stage(page, 'Iniciar recorrido').click();
+  await stage(page, 'Confirmar salida').click();
+  await expect(page.getByRole('region', { name: 'Clientes en ruta' })).toBeVisible();
 }
 
 test.beforeEach(async ({ request }) => { await request.post(`${api}/__test/reset`); });
 
-test('entrega parcial conserva pedido de 50, carga de 25, entrega de 20 y saldo de 30 con 5 en custodia', async ({ page }) => {
-  const state = deliveryFixture(); await board(page, state);
-  await expect(stage(page, 'Conteo')).toHaveAttribute('aria-pressed', 'true');
-  await expect(stage(page, 'Conteo').getByText('Conteo', { exact: true })).toBeVisible();
-  for (const [label, abbreviation] of [['Carga', 'CC'], ['Entrega', 'RE']]) {
-    const inactiveStage = stage(page, label);
-    await expect(inactiveStage).toHaveAttribute('aria-pressed', 'false');
-    await expect(inactiveStage.getByText(label, { exact: true })).toBeHidden();
-    await expect(inactiveStage.getByText(abbreviation, { exact: true })).toBeVisible();
-  }
+test('bloquea Entrega hasta iniciar y conserva la custodia al surtir parcialmente', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.setFixedTime(new Date(deliveryDate + 'T15:00:00Z'));
+  const state = deliveryFixture();
+  state.dashboard.operationalDate = true;
+  state.trip.assignments = state.trip.assignments.slice(0, 1);
+  await board(page, state);
+  await expect(stage(page, 'Conteo')).toBeEnabled();
+  await expect(stage(page, 'Carga')).toBeEnabled();
+  await expect(stage(page, 'Entrega')).toBeDisabled();
+  await expect(stage(page, 'Entrega')).toContainText('1');
+  await expect(page.getByText('Inicia el recorrido para registrar entregas.')).toBeVisible();
   await expect(customerRow(page, partialCustomer)).toHaveCount(0);
-  const dialog = await openDelivery(page);
-  await dialog.getByLabel('Cantidad (kg)', { exact: true }).fill('20');
-  await dialog.getByRole('button', { name: 'Guardar entrega', exact: true }).click();
-  await expect(dialog.getByRole('alert')).toContainText(/motivo|diferencia/i);
+
+  await stage(page, 'Todas las paradas').click();
+  const row = await expandCustomer(page, partialCustomer);
+  await expect(row.getByRole('button', { name: /Registrar devolución/ })).toBeVisible();
+  await expect(row.getByRole('button', { name: /Registrar entrega|Ver entrega/ })).toHaveCount(0);
+  await stage(page, 'Iniciar recorrido').click();
+  await stage(page, 'Cancelar').click();
+  await stage(page, 'Paradas').click();
+  await expect(stage(page, 'Entrega')).toBeDisabled();
   expect(state.writes).toHaveLength(0);
-  await dialog.getByLabel('Motivo de la diferencia', { exact: true }).fill('El cliente recibió menos.');
-  await dialog.getByRole('combobox', { name: 'Producto cargado que no se entregó', exact: true }).selectOption('in-vehicle');
-  await dialog.getByLabel('Observaciones', { exact: true }).fill('No pagó; se dejó una caja.');
-  await dialog.getByRole('button', { name: 'Guardar entrega', exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-  await expect(stage(page, 'Entrega')).toHaveAttribute('aria-pressed', 'true');
-  await expect(stage(page, 'Entrega').getByText('Entrega', { exact: true })).toBeVisible();
-  await expect(customerRow(page, compositeCustomer)).toHaveCount(0);
+  await depart(page);
+
+  const dialog = await openDelivery(page);
+  await expect(partialQuantity(page)).toHaveValue('25');
+  await partialQuantity(page).fill('20');
+  await confirmDelivery(page).click();
+  await expect(dialog.getByRole('alert')).toContainText(/motivo|diferencia/i);
   expect(state.writes).toHaveLength(1);
-  expect(state.writes[0].path).toBe(`/api/delivery/assignments/${partialAssignmentId}/deliver`);
-  expect(state.writes[0].body).toMatchObject({ quantity: 20, reason: 'El cliente recibió menos.',
-    remainderDisposition: 'in-vehicle', notes: 'No pagó; se dejó una caja.', expectedVersion: 1, expectedOrderVersion: 1 });
-  const assignment = state.trip.assignments[0];
-  expect(assignment.requestedQuantity).toBe(50); expect(assignment.loadedQuantity).toBe(25);
-  expect(assignment.deliveredQuantity).toBe(20); expect(assignment.pendingQuantity).toBe(30); expect(assignment.custodyQuantity).toBe(5);
+  await dialog.getByLabel('Motivo de la diferencia', { exact: true }).fill('El cliente recibió menos.');
+  await confirmDelivery(page).click();
+  await expect(dialog).toHaveCount(0);
+  expect(state.writes).toHaveLength(2);
+  expect(state.writes[1].path).toBe(`/api/delivery/trips/${deliveryTripId}/customers/customer-delivery-one/deliver`);
+  expect(state.writes[1].body).toMatchObject({
+    lines: [{ assignmentId: partialAssignmentId, quantity: 20, expectedVersion: 1, expectedOrderVersion: 1 }],
+    reason: 'El cliente recibió menos.'
+  });
+  expect(state.trip.assignments[0]).toMatchObject({
+    requestedQuantity: 50, loadedQuantity: 25, deliveredQuantity: 20, pendingQuantity: 30, custodyQuantity: 5
+  });
   expect(state.orders[0].lines[0].availableQuantity).toBe(25);
-  const details = customerRow(page, partialCustomer).getByRole('button', { name: partialCustomer, exact: true });
-  await expect(details).toHaveAttribute('aria-expanded', 'false');
-  await expect(partialStop(page)).toBeHidden();
-  await details.click();
-  await expect(partialStop(page)).toContainText(/parcial/i);
-  await expect(partialStop(page).locator('.delivery-quantities')).toContainText('30 kg');
-  await expect(partialStop(page).locator('.delivery-custody')).toContainText('5 kg');
+  const stop = page.getByTestId('delivery-customer').filter({ hasText: partialCustomer });
+  await stop.getByText('Detalle del pedido', { exact: true }).click();
+  await expect(stop).toContainText('Pedido 50 kg · Entregado 20 kg');
+  await page.getByText('Opciones de la vuelta', { exact: true }).click();
+  await page.getByRole('combobox', { name: 'Ruta y vuelta', exact: true }).selectOption(secondDeliveryTripId);
+  await expect(stage(page, 'Entrega')).toBeDisabled();
 });
 
 test('conteo y carga compactos registran sólo las partidas seleccionadas con sus unidades', async ({ page }) => {
@@ -248,9 +265,10 @@ test('un conteo incierto detiene el lote y recupera la misma partida antes de co
 test('surtir una partida no completa el pedido cuando otra partida sigue sin asignar', async ({ page }) => {
   const state = deliveryFixture();
   state.trip.assignments = state.trip.assignments.filter((item: any) => item.productName !== 'Producto B');
+  state.dashboard.operationalDate = true;
+  await page.clock.setFixedTime(new Date(deliveryDate + 'T15:00:00Z'));
   await board(page, state);
   const row = customerRow(page, compositeCustomer);
-  const stop = row.getByTestId('delivery-stop');
   await expandCustomer(page, compositeCustomer);
   await customerAction(page, compositeCustomer, 'Registrar conteo').click();
   await expect(row).toHaveCount(0);
@@ -258,70 +276,65 @@ test('surtir una partida no completa el pedido cuando otra partida sigue sin asi
   await expandCustomer(page, compositeCustomer);
   await customerAction(page, compositeCustomer, 'Confirmar carga').click();
   await expect(row).toHaveCount(0);
-  await stage(page, 'Entrega').click();
-  await row.getByRole('button', { name: `Registrar entrega para ${compositeCustomer}`, exact: true }).click();
-  await activeDialog(page).getByRole('button', { name: 'Guardar entrega', exact: true }).click();
+  await depart(page);
+  await openDelivery(page, compositeCustomer);
+  await confirmDelivery(page).click();
   await expect(activeDialog(page)).toHaveCount(0);
   const assigned = state.trip.assignments.find((item: any) => item.productName === 'Producto A');
   expect(assigned.pendingQuantity).toBe(0); expect(assigned.orderIsComplete).toBe(false);
   expect(state.orders[1].lines[1].deliveredQuantity).toBe(0);
-  await expect(row).toHaveCount(0);
-  await page.getByRole('button', { name: 'Todas las paradas', exact: true }).click();
-  await row.getByRole('button', { name: compositeCustomer, exact: true }).click();
-  await expect(stop).toBeVisible();
-  await expect(stop).not.toHaveClass(/delivery-complete/);
-  await expect(stop).toContainText(/otras partidas.*pendientes/i);
-  await expect(page.locator('.delivery-trip-summary')).toContainText(/0\s*\/\s*2/);
+  await expect(page.getByRole('button', { name: `Ver entrega de ${compositeCustomer}`, exact: true })).toHaveCount(0);
+  await expect(page.locator('.delivery-trip-summary')).toContainText('parada pendiente');
 });
 
-test('intento con entrega de cero conserva mercancía y muestra No entregado', async ({ page }) => {
-  const state = deliveryFixture(); await board(page, state);
+test('intento con entrega de cero conserva mercancía y señala la diferencia', async ({ page }) => {
+  const state = deliveryFixture(); state.trip.departedAt = deliveryDate + 'T14:00:00Z'; await board(page, state);
   const dialog = await openDelivery(page);
-  await dialog.getByLabel('Cantidad (kg)', { exact: true }).fill('0');
+  await partialQuantity(page).fill('0');
   await dialog.getByLabel('Motivo de la diferencia', { exact: true }).fill('Cliente ausente; se conserva la carga.');
-  await dialog.getByRole('combobox', { name: 'Producto cargado que no se entregó', exact: true }).selectOption('in-vehicle');
-  await dialog.getByRole('button', { name: 'Guardar entrega', exact: true }).click();
+  await confirmDelivery(page).click();
   await expect(dialog).toHaveCount(0);
   expect(state.trip.assignments[0].deliveredQuantity).toBe(0);
   expect(state.trip.assignments[0].custodyQuantity).toBe(25);
   expect(state.trip.assignments[0].pendingQuantity).toBe(50);
-  await customerRow(page, partialCustomer).getByRole('button', { name: partialCustomer, exact: true }).click();
-  await expect(partialStop(page).locator('.delivery-state').first()).toHaveText('No entregado');
-  await expect(partialStop(page).locator('.delivery-custody')).toContainText('25 kg');
+  const stop = page.getByTestId('delivery-customer').filter({ hasText: partialCustomer });
+  await stop.getByText('Detalle del pedido', { exact: true }).click();
+  await expect(stop).toContainText('Diferencia por aclarar');
 });
 
 test('permiso de lectura oculta mutaciones y bloquea la gestión de reparto', async ({ page }) => {
   const state = deliveryFixture(); state.setPermissions(['delivery.read.own']); await board(page, state);
-  await stage(page, 'Entrega').click();
+  await expect(stage(page, 'Entrega')).toBeDisabled();
+  await stage(page, 'Todas las paradas').click();
   const row = customerRow(page, partialCustomer);
   await row.getByRole('button', { name: partialCustomer, exact: true }).click();
   await expect(partialStop(page)).toBeVisible();
   await expect(row.getByRole('button', { name: /Registrar conteo|Confirmar carga|Registrar entrega|Registrar devolución/ })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Todas las paradas', exact: true }).click();
   await expect(page.getByTestId('delivery-customer')).toHaveCount(2);
   await page.goto('/admin/reparto');
   await expect(page).toHaveURL(/\/admin\/sin-acceso/);
   expect(state.writes).toHaveLength(0);
 });
 
-test('conflicto conserva cantidades y observaciones sin reescritura automática', async ({ page }) => {
-  const state = deliveryFixture(); await board(page, state); state.setConflict(true);
+test('conflicto conserva cantidad y motivo sin reescritura automática', async ({ page }) => {
+  const state = deliveryFixture(); state.trip.departedAt = deliveryDate + 'T14:00:00Z'; await board(page, state); state.setConflict(true);
   const dialog = await openDelivery(page);
-  await dialog.getByLabel('Observaciones', { exact: true }).fill('Conservar esta observación al revisar.');
-  await dialog.getByRole('button', { name: 'Guardar entrega', exact: true }).click();
+  await partialQuantity(page).fill('24');
+  await dialog.getByLabel('Motivo de la diferencia', { exact: true }).fill('Conservar este motivo al revisar.');
+  await confirmDelivery(page).click();
   await expect(dialog.getByRole('alert')).toContainText('El pedido cambió');
-  await expect(dialog.getByLabel('Cantidad (kg)', { exact: true })).toHaveValue('25');
-  await expect(dialog.getByLabel('Observaciones', { exact: true })).toHaveValue('Conservar esta observación al revisar.');
+  await expect(partialQuantity(page)).toHaveValue('24');
+  await expect(dialog.getByLabel('Motivo de la diferencia', { exact: true })).toHaveValue('Conservar este motivo al revisar.');
   expect(state.writes).toHaveLength(1);
-  await expect(dialog.getByRole('button', { name: 'Guardar entrega', exact: true })).toBeDisabled();
+  await expect(confirmDelivery(page)).toBeDisabled();
 });
 
 test('respuesta incierta reintenta la misma operación sin duplicar entrega', async ({ page }) => {
-  const state = deliveryFixture(); await board(page, state); state.loseNextDeliveryResponse();
+  const state = deliveryFixture(); state.trip.departedAt = deliveryDate + 'T14:00:00Z'; await board(page, state); state.loseNextDeliveryResponse();
   const dialog = await openDelivery(page);
-  await dialog.getByRole('button', { name: 'Guardar entrega', exact: true }).click();
+  await confirmDelivery(page).click();
   await expect(dialog.getByRole('alert')).toContainText(/confirmación|respuesta/i);
-  await expect(dialog.getByLabel('Cantidad (kg)', { exact: true })).toBeDisabled();
+  await expect(partialQuantity(page)).toBeDisabled();
   await dialog.getByRole('button', { name: 'Reintentar operación', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   expect(state.writes).toHaveLength(2); expect(state.writes[1].body).toEqual(state.writes[0].body);
@@ -330,9 +343,9 @@ test('respuesta incierta reintenta la misma operación sin duplicar entrega', as
 });
 
 test('recargar conserva la referencia pendiente y recupera la entrega sin duplicarla', async ({ page }) => {
-  const state = deliveryFixture(); await board(page, state); state.loseNextDeliveryResponse();
+  const state = deliveryFixture(); state.trip.departedAt = deliveryDate + 'T14:00:00Z'; await board(page, state); state.loseNextDeliveryResponse();
   const dialog = await openDelivery(page);
-  await dialog.getByRole('button', { name: 'Guardar entrega', exact: true }).click();
+  await confirmDelivery(page).click();
   await expect(dialog.getByRole('alert')).toContainText(/confirmación|respuesta/i);
   const original = state.writes[0].body;
   const pending = await page.evaluate(() => Object.entries(sessionStorage)
@@ -368,12 +381,13 @@ test('gestión reserva sólo la cantidad indicada para una vuelta', async ({ pag
 
 for (const width of [320, 1440]) {
   test(`reparto conserva controles y borrador sin desbordamiento a ${width}px`, async ({ page }, info) => {
-    await page.setViewportSize({ width, height: 950 }); const state = deliveryFixture(); await board(page, state);
+    await page.setViewportSize({ width, height: 950 }); const state = deliveryFixture(); state.trip.departedAt = deliveryDate + 'T14:00:00Z'; await board(page, state);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     const dialog = await openDelivery(page);
-    await dialog.getByLabel('Observaciones', { exact: true }).fill('Borrador de entrega responsivo.');
+    await partialQuantity(page).fill('24');
+    await dialog.getByLabel('Motivo de la diferencia', { exact: true }).fill('Borrador de entrega responsivo.');
     await page.setViewportSize({ width: width === 320 ? 1440 : 320, height: 950 });
-    await expect(dialog.getByLabel('Observaciones', { exact: true })).toHaveValue('Borrador de entrega responsivo.');
+    await expect(dialog.getByLabel('Motivo de la diferencia', { exact: true })).toHaveValue('Borrador de entrega responsivo.');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: info.outputPath(`delivery-${width}.png`), fullPage: false });
     expect(state.writes).toHaveLength(0);

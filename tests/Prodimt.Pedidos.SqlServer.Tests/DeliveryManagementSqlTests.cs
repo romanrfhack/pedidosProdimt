@@ -120,6 +120,14 @@ public sealed class DeliveryManagementSqlTests(SqlServerFixture database)
         var loaded = Assert.Single(before!.Assignments);
         var deliveryRequest = new RecordDeliveryStageRequest(Guid.NewGuid(), loaded.Version, loaded.CurrentOrderVersion,
             8, "Cliente recibió menos", "Quedan dos en mi camioneta.", "in-vehicle");
+        using var beforeDeparture = await driver.PostAsJsonAsync(OwnBase + $"/assignments/{assignment.Id}/deliver", deliveryRequest);
+        Assert.Equal(HttpStatusCode.Conflict, beforeDeparture.StatusCode);
+        using var managerBeforeDeparture = await admin.PostAsJsonAsync(AdminBase + $"/assignments/{assignment.Id}/deliver", deliveryRequest);
+        Assert.Equal(HttpStatusCode.Conflict, managerBeforeDeparture.StatusCode);
+        using var adjustment = await admin.PostAsJsonAsync(AdminBase + $"/assignments/{assignment.Id}/adjust",
+            new AdjustDeliveryRequest(Guid.NewGuid(), loaded.Version, "deliver", 8, "Corrección sintética antes de salir"));
+        Assert.Equal(HttpStatusCode.Conflict, adjustment.StatusCode);
+        await Command(driver, OwnBase + $"/trips/{trip.Id}/depart", new DepartDeliveryTripRequest(Guid.NewGuid(), before.Version));
         var saved = await Command(driver, OwnBase + $"/assignments/{assignment.Id}/deliver", deliveryRequest);
         await using var nextHost = database.CreateFactory();
         using var nextDriver = await DriverClientAsync(nextHost, scene.DriverUserName);

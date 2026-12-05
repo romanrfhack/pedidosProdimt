@@ -6,9 +6,11 @@ En **Clientes → Editar → Ubicaciones de entrega**, un operador con `customer
 
 Al confirmar **Iniciar recorrido**, Mi reparto muestra las paradas pendientes, el resumen de productos y un detalle opcional. **Ver entrega** precarga lo disponible para entregar. Una diferencia requiere motivo y el saldo físico queda por aclarar hasta que se regularice. El comentario deja constancia de cambios en camino. El pedido original, los conteos y las cargas conservan sus registros.
 
+El ajuste local del 3 de diciembre deja **Entrega** deshabilitada hasta que la API registre la salida de la vuelta seleccionada. **Todas las paradas** permite consultar los pedidos y devolver carga antes de salir. La API rechaza las entregas nuevas por cliente o por partida con HTTP 409 si falta la salida. El ajuste está pendiente de integración y despliegue.
+
 Para **Diario contraentrega**, la confirmación muestra el ticket completo del día con los precios fijados en el pedido, el adeudo anterior y el total. El chofer captura lo que efectivamente recibe, incluido cero. Se aplica primero al día, luego al adeudo y el excedente queda a favor. La entrega, el cobro y la referencia de reintento se guardan en la misma transacción. Los clientes a crédito y los que tienen forma de cobro por confirmar se entregan sin captura de efectivo.
 
-Versión validada sobre `4bb9b17b9734`. La migración 22→23 `20261202194814_AddCustomerDeliveryLocations` agrega una columna nullable a la ficha existente. Compilación Angular y .NET correcta. Pruebas locales de dominio y aplicación 551/551, componentes 68/68, navegador con API simulada 44/44 y API con SQL Server 2022 aislado 114/114. El salto 22→23 conservó el enlace, la dirección y la versión de una ubicación previa. La confirmación de apertura en la app instalada requiere un teléfono. La versión activa se confirma con el reporte del instalador del VPS.
+El reporte del instalador del VPS confirma `delivery-stops-77f38310dfc9` en API y frontend, con salud, esquema y activación del frontend verificados. La migración 22→23 `20261202194814_AddCustomerDeliveryLocations` agregó una columna nullable a la ficha existente. La validación de esa versión pasó 551 pruebas de dominio y aplicación, 68 de componentes, 44 de navegador con API simulada y 114 de API con SQL Server 2022 aislado. El salto 22→23 conservó el enlace, la dirección y la versión de una ubicación previa. La apertura en la app de Google Maps queda pendiente de verificar en un teléfono.
 
 ## Cobranza instalada — 22 migraciones
 

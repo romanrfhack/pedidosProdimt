@@ -47,7 +47,7 @@ function deliverySetup(options = {}) {
     deliveredQuantity: 0, returnedQuantity: 0, transferredInQuantity: 0, transferredOutQuantity: 0, custodyQuantity: 25,
     requestedQuantity: 50, pendingQuantity: 50, version: 1, currentOrderVersion: 1, status: 'Loaded' };
   const trip = { id: 'trip-one', date: '2026-11-22', routeCode: 'A', routeName: 'Ruta A', tripNumber: 1,
-    status: 'Open', closedAt: null, assignments: [assignment], events: [], plannedOrders: [] };
+    status: 'Open', closedAt: null, departedAt: '2026-11-22T14:00:00Z', assignments: [assignment], events: [], plannedOrders: [] };
   const dashboard = { date: trip.date, trips: [trip], orders: [], routes: [], drivers: [] };
   const calls = [], reads = [], callbacks = [];
   const api = { getDashboard: () => of(dashboard), pending: () => null, remember() {}, clear() {},

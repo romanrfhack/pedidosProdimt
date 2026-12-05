@@ -1,5 +1,11 @@
 # Bitácora de trabajo
 
+## 3 de diciembre de 2026 — Inicio obligatorio antes de entregar
+
+Cada vuelta habilita la entrega sólo al confirmar su salida. Antes de salir, la etapa muestra el conteo de clientes pendientes y el mensaje «Inicia el recorrido para registrar entregas». La API aplica la regla a la confirmación por parada, al registro por partida y a una corrección que pretenda introducir una primera cantidad entregada. Los reintentos de operaciones ya registradas conservan sus recibos. El ajuste se prepara sobre `77f38310dfc9`, sin migración de base de datos.
+
+Pasaron 551 pruebas de dominio y aplicación, 68 de componentes, 24 de navegador con API simulada y 114 de API en SQL Server 2022 aislado. En móvil se verificó el bloqueo tras cancelar la salida, la habilitación al confirmarla y el bloqueo al cambiar a otra vuelta sin iniciar. Las tres pruebas C2 de navegador con API real pasaron y la consulta independiente a SQL Server verificó 20 kg entregados, 30 kg pendientes, 5 kg bajo custodia y 25 kg disponibles para otra vuelta.
+
 ## 2 de diciembre de 2026 — Entrega por cliente y ubicaciones
 
 Mi reparto enfoca las paradas pendientes al iniciar el recorrido. El catálogo registra varios enlaces de Google Maps por cliente y el chofer abre el destino desde su parada. La confirmación de todas las partidas reutiliza las validaciones de existencias y cambios del pedido. Registra un motivo si hay diferencias y toma un único importe por parada para contraentrega.

@@ -43,7 +43,7 @@ export function deliveryFixture() {
   }
   const trip: any = { id: deliveryTripId, date: deliveryDate, routeCode: 'A', routeName: 'Ruta A de ejemplo', tripNumber: 1,
     driverUserId: driverId, driverName: 'Repartidor Demo', status: 'Open', version: 1,
-    createdAt: `${deliveryDate}T13:00:00Z`, closedAt: null,
+    createdAt: `${deliveryDate}T13:00:00Z`, closedAt: null, departedAt: null,
     assignments: [assignment(orders[0], orders[0].lines[0], 1, 25, true),
       assignment(orders[1], orders[1].lines[0], 2, 10), assignment(orders[1], orders[1].lines[1], 3, 2)],
     events: [{ id: 'event-initial', assignmentId: partialAssignmentId, type: 'Loaded', quantity: 25, previousQuantity: null,
@@ -108,17 +108,37 @@ export function deliveryFixture() {
         order.lines = order.lines.filter((item: any) => item.orderLineId !== line.orderLineId);
         destination.plannedOrders = destination.plannedOrders.filter((item: any) => item.lines.length > 0);
       }
-      if (targetAssignment) {
-        if (action === 'count') { targetAssignment.countedQuantity = body.quantity; targetAssignment.status = 'Counted'; }
-        if (action === 'load') { targetAssignment.loadedQuantity = body.quantity; targetAssignment.status = 'Loaded'; }
-        if (action === 'deliver') { targetAssignment.deliveredQuantity += body.quantity; targetAssignment.status = targetAssignment.deliveredQuantity >= targetAssignment.requestedQuantity ? 'Delivered' : body.quantity === 0 ? 'NotDelivered' : 'Partial'; }
-        if (action === 'return') targetAssignment.returnedQuantity += body.quantity;
-        result.id = targetAssignment.id; result.version = ++targetAssignment.version;
-        const owner = dashboard.trips.find((item: any) => item.assignments.includes(targetAssignment)); owner.version++;
-        owner.events.push({ id: `event-${writes.length}`, assignmentId: targetAssignment.id,
+      function record(owner: any, item: any, quantity: number) {
+        if (action === 'count') { item.countedQuantity = quantity; item.status = 'Counted'; }
+        if (action === 'load') { item.loadedQuantity = quantity; item.status = 'Loaded'; }
+        if (action === 'deliver') {
+          item.deliveredQuantity += quantity;
+          item.status = quantity < item.custodyQuantity && body.lines ? 'Incident'
+            : item.deliveredQuantity >= item.requestedQuantity ? 'Delivered' : quantity === 0 ? 'NotDelivered' : 'Partial';
+        }
+        if (action === 'return') item.returnedQuantity += quantity;
+        item.version++;
+        owner.version++;
+        owner.events.push({ id: `event-${writes.length}-${item.id}`, assignmentId: item.id,
           type: ({ count: 'Counted', load: 'Loaded', deliver: 'Delivered', return: 'Returned' } as any)[action!] ?? action,
-          quantity: body.quantity, previousQuantity: null, reason: body.reason, notes: body.notes,
+          quantity, previousQuantity: null, reason: body.reason, notes: body.notes,
           actorName: 'Repartidor Demo', occurredAt: `${deliveryDate}T15:30:00Z` });
+      }
+      if (targetAssignment) {
+        const owner = dashboard.trips.find((item: any) => item.assignments.includes(targetAssignment));
+        if (action === 'deliver' && !owner.departedAt) return route.fulfill({ status: 409, json: { error: 'Inicia el recorrido antes de confirmar la entrega.' } });
+        record(owner, targetAssignment, body.quantity);
+        result.id = targetAssignment.id;
+        result.version = targetAssignment.version;
+      } else if (action === 'deliver' && parts.at(-3) === 'customers') {
+        const owner = dashboard.trips.find((item: any) => item.id === parts.at(-4));
+        if (!owner?.departedAt) return route.fulfill({ status: 409, json: { error: 'Inicia el recorrido antes de confirmar la entrega.' } });
+        for (const line of body.lines) {
+          const item = owner.assignments.find((candidate: any) => candidate.id === line.assignmentId);
+          record(owner, item, line.quantity);
+        }
+        result.id = owner.id;
+        result.version = owner.version;
       } else if (action === 'assignments') {
         const destination = dashboard.trips.find((item: any) => item.id === parts.at(-2));
         const order = orders.find(item => item.orderId === body.orderId), line = order.lines.find((item: any) => item.orderLineId === body.orderLineId);

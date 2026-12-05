@@ -201,15 +201,20 @@
                 <div class="driver-stages" role="group" aria-label="Etapas de reparto">
                   @for (stage of driverStages; track stage.id) {
                     @let active = driverStage === stage.id;
+                    @let requiresDeparture = stage.id === 'deliver' && !current.departedAt;
                     <button type="button" class="driver-stage" [class.active]="active" [attr.aria-pressed]="active"
                       [attr.aria-label]="stage.label" [attr.aria-description]="customers.stages[stage.id].length + ' clientes pendientes'"
-                      [disabled]="saving" (click)="selectDriverStage(stage.id)">
-                      <span>{{ active ? stage.label : stage.short }}</span>
+                      [attr.aria-describedby]="requiresDeparture ? 'delivery-departure-required' : null"
+                      [disabled]="saving || requiresDeparture" (click)="selectDriverStage(stage.id)">
+                      <span>{{ active || requiresDeparture ? stage.label : stage.short }}</span>
                       <span class="driver-stage-count">{{ customers.stages[stage.id].length }}</span>
                     </button>
                   }
                 </div>
               </div>
+              @if (!current.departedAt) {
+                <p class="delivery-muted" id="delivery-departure-required">Inicia el recorrido para registrar entregas.</p>
+              }
             }
             @if (customers.visible.length) {
               <div class="driver-customers">
@@ -373,11 +378,12 @@
             @let stage = assignmentStage(line);
             @if (stage === 'count' && (management || driverStage === stage)) { <button type="button" class="primary" [disabled]="!management && (loading || saving)" [attr.aria-label]="'Registrar conteo ' + line.customerName + ' ' + line.productName" (click)="open('count', line)">Registrar conteo</button> }
             @if (stage === 'load' && (management || driverStage === stage)) { <button type="button" class="primary" [disabled]="!management && (loading || saving)" [attr.aria-label]="'Confirmar carga ' + line.customerName + ' ' + line.productName" (click)="open('load', line)">Confirmar carga</button> }
-            @if (stage === 'deliver' && (management || driverStage === stage)) { <button type="button" class="primary" [disabled]="!management && (loading || saving)" [attr.aria-label]="'Registrar entrega ' + line.customerName + ' ' + line.productName" (click)="open('deliver', line)">Registrar entrega</button><button type="button" class="secondary" [disabled]="!management && (loading || saving)" [attr.aria-label]="'Registrar devolución ' + line.customerName + ' ' + line.productName" (click)="open('return', line)">Registrar devolución</button> }
+            @if (stage === 'deliver' && trip?.departedAt && (management || driverStage === stage)) { <button type="button" class="primary" [disabled]="!management && (loading || saving)" [attr.aria-label]="'Registrar entrega ' + line.customerName + ' ' + line.productName" (click)="open('deliver', line)">Registrar entrega</button> }
           }
+          @if (canOperate && line.custodyQuantity > 0 && (management || showAllCustomers || driverStage === 'deliver')) { <button type="button" class="secondary" [disabled]="!management && (loading || saving)" [attr.aria-label]="'Registrar devolución ' + line.customerName + ' ' + line.productName" (click)="open('return', line)">Registrar devolución</button> }
           @if (management && !closed && !recovery) { <button type="button" class="secondary" (click)="open('instructions', line)">Actualizar indicaciones</button>
             @if (line.custodyQuantity > 0) { <button type="button" class="secondary" (click)="open('transfer', line)">Transferir carga</button> }
-            @if ((line.countedQuantity !== null || line.loadedQuantity !== null || line.transferredInQuantity > 0) && line.status !== 'Released') { <button type="button" class="secondary" (click)="open('adjust', line)">Corregir registro</button> }
+            @if ((line.countedQuantity !== null || line.loadedQuantity !== null || (line.transferredInQuantity > 0 && (trip?.departedAt || line.deliveredQuantity > 0))) && line.status !== 'Released') { <button type="button" class="secondary" (click)="open('adjust', line)">Corregir registro</button> }
             @if (line.loadedQuantity === null && line.assignedQuantity > line.releasedQuantity) { <button type="button" class="secondary" (click)="open('release', line)">Liberar reserva</button> }
           }
         </div>
@@ -414,7 +420,7 @@
         @if (edit.kind === 'assign' && edit.order && !mapsUrl(edit.order.mapsUrl)) { <div class="delivery-notice">Este cliente todavía no tiene una ubicación confirmada. Completa su ubicación y actualiza las indicaciones de la asignación antes de salir.</div> }
         @if (edit.kind === 'assign' && edit.line) { <div class="delivery-reference">Disponible sin reservar: {{ quantity(edit.line.availableQuantity) }} {{ quantityUnit }}</div> }
         @if (edit.kind === 'planned-count' && edit.line) { <div class="delivery-reference">Pedido vigente {{ quantity(edit.line.requestedQuantity) }} {{ quantityUnit }} · Disponible para contar {{ quantity(quantityLimit) }} {{ quantityUnit }}</div> }
-        @if (edit.kind === 'adjust') { <label>Etapa a corregir<select name="adjustStage" [(ngModel)]="edit.adjustStage" (ngModelChange)="adjustStageChanged()"><option value="count" [disabled]="!!edit.assignment && (edit.assignment.transferredInQuantity > 0 || edit.assignment.loadedQuantity !== null)">Conteo</option><option value="load" [disabled]="!!edit.assignment && (edit.assignment.transferredInQuantity > 0 || edit.assignment.loadedQuantity === null)">Carga</option><option value="deliver">Cantidad entregada registrada</option></select></label><p class="delivery-muted">La corrección agrega un registro con el valor anterior y el motivo; conserva los eventos históricos. @if (edit.adjustStage === 'deliver') { Captura el total entregado corregido de esta asignación, no una entrega adicional. }</p> }
+        @if (edit.kind === 'adjust') { <label>Etapa a corregir<select name="adjustStage" [(ngModel)]="edit.adjustStage" (ngModelChange)="adjustStageChanged()"><option value="count" [disabled]="!!edit.assignment && (edit.assignment.transferredInQuantity > 0 || edit.assignment.loadedQuantity !== null)">Conteo</option><option value="load" [disabled]="!!edit.assignment && (edit.assignment.transferredInQuantity > 0 || edit.assignment.loadedQuantity === null)">Carga</option><option value="deliver" [disabled]="!trip?.departedAt && !edit.assignment?.deliveredQuantity">Cantidad entregada registrada</option></select></label><p class="delivery-muted">La corrección agrega un registro con el valor anterior y el motivo; conserva los eventos históricos. @if (edit.adjustStage === 'deliver') { Captura el total entregado corregido de esta asignación, no una entrega adicional. }</p> }
         @if (quantityRequired) { <label>{{ edit.kind === 'assign' ? 'Cantidad a asignar' : 'Cantidad' }} ({{ quantityUnit }})<input [name]="'deliveryQuantity'" type="number" inputmode="decimal" min="0" step="0.001" [(ngModel)]="edit.quantity" (ngModelChange)="deliveryQuantityChanged()"></label> }
         @if (edit.deliveryLines; as lines) {
           <ul class="route-quantity-editor" aria-label="Productos por entregar">

@@ -237,6 +237,17 @@ public sealed class CollectionsSqlTests(SqlServerFixture database)
         var preview = (await driver.GetFromJsonAsync<CollectionPreviewResponse>(previewPath))!;
         Assert.Equal(100m, preview.TicketTotal);
         var deliveryPath = $"/api/delivery/assignments/{scene.AssignmentId}/deliver";
+        var request = new RecordDeliveryStageRequest(Guid.NewGuid(), 1, 1, 5,
+            Reason: "Entrega parcial sintética", RemainderDisposition: "in-vehicle",
+            CollectedAmount: 80, CollectionVersion: preview.Version);
+        using (var beforeDeparture = await driver.PostAsJsonAsync(deliveryPath, request))
+            Assert.Equal(HttpStatusCode.Conflict, beforeDeparture.StatusCode);
+        var tripPath = $"/api/delivery/trips/{scene.TripId}";
+        var batch = new DeliverCustomerRequest(Guid.NewGuid(), [new(scene.AssignmentId, 1, 1, 5)],
+            "Entrega parcial sintética", CollectionAssignmentId: scene.AssignmentId, CollectedAmount: 80, CollectionVersion: preview.Version);
+        using (var beforeDeparture = await driver.PostAsJsonAsync($"{tripPath}/customers/{scene.CustomerId}/deliver", batch))
+            Assert.Equal(HttpStatusCode.Conflict, beforeDeparture.StatusCode);
+        await PostAsync<DeliveryCommandResponse>(driver, tripPath + "/depart", new DepartDeliveryTripRequest(Guid.NewGuid(), 1));
         var stale = new RecordDeliveryStageRequest(Guid.NewGuid(), 1, 1, 5,
             Reason: "Entrega parcial sintética", RemainderDisposition: "in-vehicle",
             CollectedAmount: 80, CollectionVersion: "stale-preview");
@@ -250,7 +261,6 @@ public sealed class CollectionsSqlTests(SqlServerFixture database)
             Assert.False(await checkRollback.DeliveryEvents.AnyAsync(x => x.AssignmentId == scene.AssignmentId && x.Type == "Delivered"));
         }
 
-        var request = stale with { OperationId = Guid.NewGuid(), CollectionVersion = preview.Version };
         using (var wrongDriver = await outsider.PostAsJsonAsync(deliveryPath, request))
             Assert.Equal(HttpStatusCode.Forbidden, wrongDriver.StatusCode);
         var saved = await PostAsync<DeliveryCommandResponse>(driver, deliveryPath, request);
@@ -302,6 +312,8 @@ public sealed class CollectionsSqlTests(SqlServerFixture database)
         using var driver = await LoginAsync(firstHost, scene.DriverUserName);
         using var firstCashier = await LoginAsync(firstHost, scene.CashierUserName);
         using var secondCashier = await LoginAsync(secondHost, scene.CashierUserName);
+        await PostAsync<DeliveryCommandResponse>(driver, $"/api/delivery/trips/{scene.TripId}/depart",
+            new DepartDeliveryTripRequest(Guid.NewGuid(), 1));
         var preview = (await driver.GetFromJsonAsync<CollectionPreviewResponse>(
             $"/api/delivery/assignments/{scene.AssignmentId}/collection-preview?quantity=10"))!;
         await PostAsync<DeliveryCommandResponse>(driver, $"/api/delivery/assignments/{scene.AssignmentId}/deliver",

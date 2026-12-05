@@ -79,6 +79,7 @@ test('captura real pendiente, replay único, revisión con fecha conservada y ha
 });
 
 test('pedido 50, primera carga 25, entrega 20, pendiente 30, custodia 5 y disponible 25', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(scene.date + 'T18:00:00Z'));
   await login(page, scene.delivery.driverName);
   await expect(page.getByTestId('delivery-page')).toBeVisible();
   await page.getByLabel('Fecha de reparto', { exact: true }).fill(scene.date);
@@ -94,7 +95,6 @@ test('pedido 50, primera carga 25, entrega 20, pendiente 30, custodia 5 y dispon
   await expect(consult).toBeEnabled();
   const customer = page.getByRole('button', { name: scene.delivery.customerName, exact: true });
   const row = page.getByTestId('delivery-customer').filter({ has: customer });
-  const stop = row.getByTestId('delivery-stop');
   const selectStage = async (label: string) => {
     const stageButton = page.getByRole('button', { name: label, exact: true });
     await expect(stageButton).toBeEnabled();
@@ -114,17 +114,20 @@ test('pedido 50, primera carga 25, entrega 20, pendiente 30, custodia 5 y dispon
     expect(result.request().postDataJSON().quantity).toBe(25);
     await expect(row).toHaveCount(0);
   }
-  await selectStage('Entrega');
-  await stageAction('Registrar entrega').click();
+  await expect(page.getByRole('button', { name: 'Entrega', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: 'Iniciar recorrido', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirmar salida', exact: true }).click();
+  const route = page.getByRole('region', { name: 'Clientes en ruta' });
+  const viewDelivery = route.getByRole('button', { name: `Ver entrega de ${scene.delivery.customerName}`, exact: true });
+  await viewDelivery.click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByLabel('Cantidad (kg)', { exact: true }).fill('20');
+  await dialog.getByRole('spinbutton', { name: /^Cantidad entregada de/ }).fill('20');
   await dialog.getByLabel('Motivo de la diferencia', { exact: true }).fill('Recepción parcial sintética C2');
-  await dialog.getByRole('combobox', { name: 'Producto cargado que no se entregó', exact: true }).selectOption('in-vehicle');
-  await dialog.getByLabel('Observaciones', { exact: true }).fill('Cinco kg bajo custodia; datos sintéticos.');
-  await dialog.getByRole('button', { name: 'Guardar entrega', exact: true }).click(); await expect(dialog).toHaveCount(0);
-  await customer.click();
-  await expect(stop.locator('.delivery-custody')).toContainText('5 kg');
-  await expect(stop.locator('.delivery-quantities')).toContainText('30 kg');
+  await dialog.getByRole('button', { name: 'Confirmar entrega total', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const stop = route.getByTestId('delivery-customer').filter({ hasText: scene.delivery.customerName });
+  await stop.getByText('Detalle del pedido', { exact: true }).click();
+  await expect(stop).toContainText('Pedido 50 kg · Entregado 20 kg');
   const detail = await page.request.get(`/api/delivery/trips/${scene.tripId}`, { headers: await authorization(page) });
   expect(detail.status()).toBe(200);
   const trip = await detail.json() as { assignments: Array<Record<string, unknown>>; events: Array<{ type: string }> };
@@ -134,9 +137,8 @@ test('pedido 50, primera carga 25, entrega 20, pendiente 30, custodia 5 y dispon
   for (const type of ['Counted', 'Loaded', 'Delivered']) expect(trip.events.filter(x => x.type === type)).toHaveLength(1);
   await page.goto('/admin/login'); // Re-enter through the existing SPA entry and real session.
   await expect(page.getByTestId('delivery-page')).toBeVisible();
-  await selectStage('Entrega');
-  await customer.click();
-  await expect(stop.locator('.delivery-custody')).toContainText('5 kg');
+  await expect(viewDelivery).toBeVisible();
+  await expect(stop.locator('.route-products')).toContainText('5 kg');
 });
 
 test('autenticación real conserva aislamiento de cliente y chofer ajeno a la vuelta', async ({ page }) => {

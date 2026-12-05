@@ -240,6 +240,7 @@ public sealed class DeliveryManagementServiceTests
         var id = await f.AssignAsync(f.TripId, f.KgLine.Id, 50);
         await f.StageAsync(id, "count", 25, "Producción parcial");
         await f.StageAsync(id, "load", 25);
+        await f.StartAsync();
         await f.StageAsync(id, "deliver", 20, "Cliente recibió menos", "No pagó; dejé una caja.", "in-vehicle");
 
         var assignment = await f.AssignmentAsync(id);
@@ -268,6 +269,7 @@ public sealed class DeliveryManagementServiceTests
         var id = await f.AssignAsync(f.TripId, f.KgLine.Id, 50);
         await f.StageAsync(id, "count", 25, "Falta producción");
         await f.StageAsync(id, "load", 25);
+        await f.StartAsync();
         await f.StageAsync(id, "deliver", 20, "Diferencia al entregar", null, "in-vehicle");
         var secondTrip = await f.CreateTripAsync(2, f.OtherDriver.Id);
         await Assert.ThrowsAsync<CustomerOrderConflictException>(() => f.AssignAsync(secondTrip, f.KgLine.Id, 30));
@@ -281,6 +283,7 @@ public sealed class DeliveryManagementServiceTests
     {
         await using var f = await Fixture.CreateAsync();
         var id = await f.LoadAsync(25);
+        await f.StartAsync();
         await f.StageAsync(id, "deliver", 20, "Entrega parcial", null, "in-vehicle");
         await f.StageAsync(id, "deliver", 5, notes: "Segunda visita al mismo cliente.");
         var assignment = await f.AssignmentAsync(id);
@@ -296,6 +299,7 @@ public sealed class DeliveryManagementServiceTests
     {
         await using var f = await Fixture.CreateAsync();
         var id = await f.LoadAsync(25);
+        await f.StartAsync();
         await f.StageAsync(id, "deliver", 20, "Entrega parcial", null, "in-vehicle");
         var trip = await f.TripAsync();
         await Assert.ThrowsAsync<CustomerOrderConflictException>(() => f.Service.CloseAsync(f.TripId,
@@ -314,6 +318,7 @@ public sealed class DeliveryManagementServiceTests
     {
         await using var f = await Fixture.CreateAsync();
         var sourceId = await f.LoadAsync(25);
+        await f.StartAsync();
         await f.StageAsync(sourceId, "deliver", 20, "Quedan cinco por entregar", null, "in-vehicle");
         var targetId = await f.CreateTripAsync(2, f.OtherDriver.Id);
         var source = await f.AssignmentAsync(sourceId);
@@ -326,6 +331,7 @@ public sealed class DeliveryManagementServiceTests
         Assert.Equal(5, received.CustodyQuantity);
         Assert.Equal(5, received.TransferredInQuantity);
         Assert.Equal(25, (await f.OrderLineAsync(f.KgLine.Id)).AvailableQuantity);
+        await f.StartAsync(targetId, f.OtherActor);
         await f.StageAsync(received.Id, "deliver", 5, actor: f.OtherActor);
         Assert.Equal(25, (await f.OrderLineAsync(f.KgLine.Id)).DeliveredQuantity);
     }
@@ -339,7 +345,11 @@ public sealed class DeliveryManagementServiceTests
         await using var f = await Fixture.CreateAsync();
         var id = await f.AssignAsync(f.TripId, f.KgLine.Id, 25);
         if (stage != "count") await f.StageAsync(id, "count", 25);
-        if (stage == "deliver") await f.StageAsync(id, "load", 25);
+        if (stage == "deliver")
+        {
+            await f.StageAsync(id, "load", 25);
+            await f.StartAsync();
+        }
         await Assert.ThrowsAsync<ArgumentException>(() => f.StageAsync(id, stage, 20));
         var a = await f.AssignmentAsync(id);
         Assert.Equal(stage == "count" ? null : 25m, a.CountedQuantity);
@@ -352,6 +362,7 @@ public sealed class DeliveryManagementServiceTests
     {
         await using var f = await Fixture.CreateAsync();
         var id = await f.LoadAsync(25);
+        await f.StartAsync();
         await Assert.ThrowsAsync<ArgumentException>(() => f.StageAsync(id, "deliver", 20, "Cliente ausente"));
         Assert.Equal(25, (await f.AssignmentAsync(id)).CustodyQuantity);
         Assert.Equal(0, (await f.AssignmentAsync(id)).DeliveredQuantity);
@@ -362,6 +373,7 @@ public sealed class DeliveryManagementServiceTests
     {
         await using var f = await Fixture.CreateAsync();
         var id = await f.LoadAsync(25);
+        await f.StartAsync();
         await f.StageAsync(id, "deliver", 0, "Cliente no estaba", "No se dejó producto.", "in-vehicle");
         var a = await f.AssignmentAsync(id);
         Assert.Equal(0, a.DeliveredQuantity);
@@ -377,6 +389,7 @@ public sealed class DeliveryManagementServiceTests
         await f.StageAsync(id, "count", 20, "Falta producción");
         await Assert.ThrowsAsync<CustomerOrderConflictException>(() => f.StageAsync(id, "load", 21, "Conteo distinto"));
         await f.StageAsync(id, "load", 20);
+        await f.StartAsync();
         await Assert.ThrowsAsync<CustomerOrderConflictException>(() => f.StageAsync(id, "deliver", 21, "Conteo distinto"));
         Assert.Equal(20, (await f.AssignmentAsync(id)).CustodyQuantity);
     }
@@ -427,6 +440,7 @@ public sealed class DeliveryManagementServiceTests
         var a = await f.AssignmentAsync(id);
         var request = new RecordDeliveryStageRequest(Guid.NewGuid(), a.Version, a.CurrentOrderVersion, 25,
             Notes: "Entregado completo de esta carga.");
+        await f.StartAsync();
         var first = await f.Service.RecordAsync(id, "deliver", request, f.DriverActor, false, Ct);
         var eventCount = (await f.TripAsync()).Events.Count;
         var replay = await f.Service.RecordAsync(id, "deliver", request, f.DriverActor, false, Ct);
@@ -445,6 +459,7 @@ public sealed class DeliveryManagementServiceTests
         var id = await f.LoadAsync(25);
         var a = await f.AssignmentAsync(id);
         var request = new RecordDeliveryStageRequest(Guid.NewGuid(), a.Version, a.CurrentOrderVersion, 25);
+        await f.StartAsync();
         await f.Service.RecordAsync(id, "deliver", request, f.DriverActor, false, Ct);
         var legacyPayload = new { id, request = new { request.OperationId, request.ExpectedVersion,
             request.ExpectedOrderVersion, request.Quantity, request.Reason, request.Notes,
@@ -457,14 +472,17 @@ public sealed class DeliveryManagementServiceTests
     }
 
     [Fact]
-    public async Task DurableDeliveryReceiptSurvivesANewDbContextAndServiceInstance()
+    public async Task DurableDeliveryReceiptSurvivesANewContextForALegacyTripWithoutDeparture()
     {
         await using var f = await Fixture.CreateAsync();
         var id = await f.LoadAsync(25);
         var a = await f.AssignmentAsync(id);
         var request = new RecordDeliveryStageRequest(Guid.NewGuid(), a.Version, a.CurrentOrderVersion, 25);
+        await f.StartAsync();
         var saved = await f.Service.RecordAsync(id, "deliver", request, f.DriverActor, false, Ct);
         await using var independent = f.NewContext();
+        await independent.DeliveryTrips.Where(x => x.Id == f.TripId)
+            .ExecuteUpdateAsync(entry => entry.SetProperty(x => x.DepartedAt, (DateTimeOffset?)null), Ct);
         var replay = await f.NewService(independent).RecordAsync(id, "deliver", request, f.DriverActor, false, Ct);
         Assert.True(replay.Replayed);
         Assert.Equal(saved.Id, replay.Id);
@@ -534,6 +552,7 @@ public sealed class DeliveryManagementServiceTests
         await f.StageAsync(packages, "count", 2);
         await f.StageAsync(kg, "load", 10);
         await f.StageAsync(packages, "load", 2);
+        await f.StartAsync();
         await f.StageAsync(kg, "deliver", 10);
         await f.StageAsync(packages, "deliver", 2);
         var assignments = (await f.TripAsync()).Assignments;
@@ -548,13 +567,14 @@ public sealed class DeliveryManagementServiceTests
     {
         await using var f = await Fixture.CreateAsync();
         var kg = await f.LoadAsync(50);
+        var packages = await f.AssignAsync(f.TripId, f.PackageLine.Id, 2);
+        await f.StageAsync(packages, "count", 2);
+        await f.StageAsync(packages, "load", 2);
+        await f.StartAsync();
         await f.StageAsync(kg, "deliver", 50);
         var onlyKg = await f.AssignmentAsync(kg);
         Assert.Equal(0, onlyKg.PendingQuantity);
         Assert.False(onlyKg.OrderIsComplete);
-        var packages = await f.AssignAsync(f.TripId, f.PackageLine.Id, 2);
-        await f.StageAsync(packages, "count", 2);
-        await f.StageAsync(packages, "load", 2);
         await f.StageAsync(packages, "deliver", 2);
         Assert.True((await f.AssignmentAsync(kg)).OrderIsComplete);
         Assert.True((await f.AssignmentAsync(packages)).OrderIsComplete);
@@ -661,6 +681,7 @@ public sealed class DeliveryManagementServiceTests
             [new(f.KgProduct.Id, 60, null), new(f.PackageProduct.Id, 2, null)]), f.ManagerActor with { IsSystemAdministrator = true }, Ct);
         var a = await f.AssignmentAsync(id);
         Assert.True(a.HasOrderChanges);
+        await f.StartAsync();
         await Assert.ThrowsAsync<CustomerOrderConflictException>(() => f.StageAsync(id, "deliver", 25));
         await f.StageAsync(id, "deliver", 25, acknowledge: true);
         Assert.Equal(25, (await f.AssignmentAsync(id)).DeliveredQuantity);
@@ -672,6 +693,7 @@ public sealed class DeliveryManagementServiceTests
     {
         await using var f = await Fixture.CreateAsync();
         var id = await f.LoadAsync(25);
+        await f.StartAsync();
         await f.StageAsync(id, "deliver", 20, "Diferencia de conteo", null, "unresolved");
         var a = await f.AssignmentAsync(id);
         var historyCount = (await f.TripAsync()).Events.Count;
@@ -692,6 +714,7 @@ public sealed class DeliveryManagementServiceTests
     {
         await using var f = await Fixture.CreateAsync();
         var id = await f.LoadAsync(25);
+        await f.StartAsync();
         await f.StageAsync(id, "deliver", 25);
         var before = await f.AssignmentAsync(id);
         await f.Service.AdjustAsync(id, new(Guid.NewGuid(), before.Version, "deliver", 20,
@@ -716,6 +739,7 @@ public sealed class DeliveryManagementServiceTests
     {
         await using var f = await Fixture.CreateAsync();
         var id = await f.LoadAsync(25);
+        await f.StartAsync();
         await f.StageAsync(id, "deliver", 25);
         var recorded = await f.Db.DeliveryEvents.FirstAsync(x => x.AssignmentId == id && x.Type == "Delivered");
         if (delete) f.Db.DeliveryEvents.Remove(recorded);
@@ -793,6 +817,11 @@ public sealed class DeliveryManagementServiceTests
             var a = await AssignmentAsync(assignmentId);
             await Service.RecordAsync(assignmentId, stage, new(Guid.NewGuid(), a.Version, a.CurrentOrderVersion,
                 quantity, reason, notes, remainder, acknowledge), actor ?? DriverActor, false, Ct);
+        }
+        public async Task StartAsync(Guid? tripId = null, AdminActorContext? actor = null)
+        {
+            var trip = await Service.TripAsync(tripId ?? TripId, ManagerActor, true, Ct);
+            await Service.DepartAsync(trip.Id, new(Guid.NewGuid(), trip.Version), actor ?? DriverActor, false, Ct);
         }
         public async Task<Guid> LoadAsync(decimal quantity)
         {

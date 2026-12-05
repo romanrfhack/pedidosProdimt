@@ -19,6 +19,8 @@ async function login(page: Page) {
 async function driver(page: Page, options: { pendingPrice?: boolean; credit?: boolean } = {}) {
   const state = deliveryFixture();
   state.setPermissions(['delivery.read.own', 'delivery.operate.own', 'operations.collections.work']);
+  state.trip.departedAt = deliveryDate + 'T14:00:00Z';
+  state.trip.assignments = state.trip.assignments.slice(0, 1);
   if (options.credit) state.trip.assignments[0].paymentTermCode = 'credit';
   await state.install(page);
   const previews: number[] = [];
@@ -32,9 +34,8 @@ async function driver(page: Page, options: { pendingPrice?: boolean; credit?: bo
   } }));
   await login(page);
   await page.goto('/reparto?date=' + deliveryDate);
-  await page.getByRole('button', { name: 'Entrega', exact: true }).click();
-  await page.getByRole('button', { name: 'Registrar entrega para Cliente Reparto Uno', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Registrar entrega', exact: true });
+  await page.getByRole('button', { name: 'Ver entrega de Cliente Reparto Uno', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Entrega de Cliente Reparto Uno', exact: true });
   return { state, dialog, previews };
 }
 
@@ -47,9 +48,9 @@ for (const amount of [400, 600, 800]) {
     await expect(dialog.getByRole('table')).toContainText('50 kg');
     await dialog.getByLabel('Importe cobrado (MXN)', { exact: true }).fill(String(amount));
     await expect(dialog).toContainText('Saldo después del cobro');
-    await dialog.getByRole('button', { name: 'Guardar entrega', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Confirmar entrega total', exact: true }).click();
     await expect(dialog).not.toBeVisible();
-    expect(state.writes[0].body).toMatchObject({ quantity: 25, collectedAmount: amount, collectionVersion: 'collection-v1' });
+    expect(state.writes[0].body).toMatchObject({ lines: [{ quantity: 25 }], collectedAmount: amount, collectionVersion: 'collection-v1' });
   });
 }
 
@@ -57,11 +58,11 @@ test('No pagó registra cero y un precio pendiente solicita importe explícito s
   const { state, dialog } = await driver(page, { pendingPrice: true });
   await expect(dialog.getByLabel('Importe cobrado (MXN)', { exact: true })).toHaveValue('');
   await expect(dialog).toContainText('Falta precio para calcular');
-  await dialog.getByRole('button', { name: 'Guardar entrega', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Confirmar entrega total', exact: true }).click();
   await expect(dialog.getByRole('alert')).toContainText('importe cobrado');
   expect(state.writes).toHaveLength(0);
   await dialog.getByRole('button', { name: 'No pagó', exact: true }).click();
-  await dialog.getByRole('button', { name: 'Guardar entrega', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Confirmar entrega total', exact: true }).click();
   await expect(dialog).not.toBeVisible();
   expect(state.writes[0].body.collectedAmount).toBe(0);
 });
@@ -69,7 +70,7 @@ test('No pagó registra cero y un precio pendiente solicita importe explícito s
 test('cliente de crédito conserva la entrega y no ofrece el campo de cobro', async ({ page }) => {
   const { state, dialog, previews } = await driver(page, { credit: true });
   await expect(dialog.getByTestId('delivery-collection')).toHaveCount(0);
-  await dialog.getByRole('button', { name: 'Guardar entrega', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Confirmar entrega total', exact: true }).click();
   await expect(dialog).not.toBeVisible();
   expect(previews).toEqual([]);
   expect(state.writes[0].body).not.toHaveProperty('collectedAmount');
@@ -79,7 +80,7 @@ test('respuesta perdida conserva la entrega y su pago al recargar, y el resumen 
   const { state, dialog } = await driver(page);
   state.loseNextDeliveryResponse();
   await dialog.getByLabel('Importe cobrado (MXN)', { exact: true }).fill('400');
-  await dialog.getByRole('button', { name: 'Guardar entrega', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Confirmar entrega total', exact: true }).click();
   await expect(dialog.getByRole('alert')).toContainText('confirmación');
   const command = state.writes[0].body;
   expect(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('prodimt.delivery.collection.pending.')).length)).toBe(1);
@@ -89,6 +90,9 @@ test('respuesta perdida conserva la entrega y su pago al recargar, y el resumen 
   await pending.getByRole('button', { name: 'Reintentar operación', exact: true }).click();
   await expect(pending).toHaveCount(0);
   expect(state.writes[1].body).toEqual(command);
+  await page.getByText('Opciones de la vuelta', { exact: true }).click();
+  await page.getByRole('button', { name: 'Cerrar vuelta', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cerrar vuelta', exact: true }).click();
   await page.getByRole('button', { name: 'Cobranza de ruta', exact: true }).click();
   const summary = page.getByRole('dialog', { name: 'Cobranza de ruta', exact: true });
   await expect(summary.getByRole('table')).toContainText('Cliente Reparto Uno');

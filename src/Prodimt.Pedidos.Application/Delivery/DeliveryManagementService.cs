@@ -375,7 +375,7 @@ public sealed class DeliveryManagementService(IDeliveryRepository delivery, IOrd
         return await ExecuteAsync("deliver-customer", request.OperationId, new { tripId, customerId, request }, actor, async ct =>
         {
             var trip = await RequireTripAsync(tripId, actor, false, true, ct);
-            if (trip.DepartedAt is null) Conflict("Inicia el recorrido antes de confirmar la entrega.");
+            RequireDeparture(trip);
             var eligible = (await delivery.GetAssignmentsAsync(tripId, ct))
                 .Where(item => item.CustomerId == customerId && item.CustodyQuantity > 0)
                 .ToDictionary(item => item.Id);
@@ -411,7 +411,9 @@ public sealed class DeliveryManagementService(IDeliveryRepository delivery, IOrd
         AdminActorContext actor, bool manage, string? reason, string? notes, CancellationToken ct,
         bool recordCollection = true, bool hasOtherDeliveries = false)
     {
-        var item = await RequireAssignmentAsync(id, actor, manage, ct);
+        var item = await delivery.GetAssignmentAsync(id, ct) ?? throw new KeyNotFoundException("No se encontró la asignación.");
+        var trip = await RequireTripAsync(item.TripId, actor, manage, true, ct);
+        if (stage == "deliver") RequireDeparture(trip);
         Version(item.Version, request.ExpectedVersion);
         if (item.CommitmentQuantity == 0 && item.CustodyQuantity == 0)
             Conflict("Esta reserva ya fue liberada. Crea una nueva asignación para continuar el reparto.");
@@ -427,7 +429,6 @@ public sealed class DeliveryManagementService(IDeliveryRepository delivery, IOrd
                 "Pedido actualizado revisado por el repartidor.", null, actor, ct);
             item.AcknowledgedOrderVersion = order.Version;
         }
-        var trip = (await delivery.GetTripAsync(item.TripId, ct))!;
         decimal previous;
         if (stage == "count")
         {
@@ -571,7 +572,9 @@ public sealed class DeliveryManagementService(IDeliveryRepository delivery, IOrd
         if (request.Stage is not ("count" or "load" or "deliver")) throw new ArgumentException("Selecciona conteo, carga o entrega para la corrección.");
         return ExecuteAsync("adjust", request.OperationId, new { id, request }, actor, async ct =>
         {
-            var item = await RequireAssignmentAsync(id, actor, true, ct); Version(item.Version, request.ExpectedVersion);
+            var item = await delivery.GetAssignmentAsync(id, ct) ?? throw new KeyNotFoundException("No se encontró la asignación.");
+            var trip = await RequireTripAsync(item.TripId, actor, true, true, ct);
+            Version(item.Version, request.ExpectedVersion);
             if (item.CommitmentQuantity == 0 && item.CustodyQuantity == 0)
                 Conflict("Esta reserva ya fue liberada. Crea una nueva asignación en lugar de reactivarla.");
             var order = await orders.GetByIdAsync(item.OrderId, ct) ?? throw new KeyNotFoundException("No se encontró el pedido.");
@@ -603,6 +606,7 @@ public sealed class DeliveryManagementService(IDeliveryRepository delivery, IOrd
                 if (item.LoadedQuantity is null && item.TransferredInQuantity <= 0)
                     throw new ArgumentException("No hay producto cargado para corregir la entrega.");
                 previous = item.DeliveredQuantity;
+                if (previous == 0 && request.Quantity > 0) RequireDeparture(trip);
                 var available = (item.LoadedQuantity ?? 0) + item.TransferredInQuantity - item.ReturnedQuantity - item.TransferredOutQuantity;
                 AtMost(request.Quantity, available);
                 var line = order.Lines.SingleOrDefault(x => x.Id == item.OrderLineId)
@@ -614,7 +618,7 @@ public sealed class DeliveryManagementService(IDeliveryRepository delivery, IOrd
                 if (request.Quantity < previous && item.CustodyQuantity > 0) item.HasUnresolvedIncident = true;
             }
             if (item.CustodyQuantity == 0) item.HasUnresolvedIncident = false;
-            item.Version++; var trip = (await delivery.GetTripAsync(item.TripId, ct))!; trip.Version++;
+            item.Version++; trip.Version++;
             var movement = await EventAsync(item.TripId, item.Id, request.Stage switch { "count" => "CountAdjusted", "load" => "LoadAdjusted", _ => "DeliveredAdjusted" }, request.Quantity,
                 previous, reason, "Corrección autorizada; el movimiento anterior permanece en bitácora.", actor, ct);
             if (request.Stage == "deliver" && collections is not null)
@@ -829,6 +833,10 @@ public sealed class DeliveryManagementService(IDeliveryRepository delivery, IOrd
         if (!manage && trip.DriverUserId != ActorId(actor)) throw new UnauthorizedAccessException("La vuelta está asignada a otro repartidor.");
         if (open && trip.Status != "Open") Conflict("La vuelta está cerrada y conserva su historial.");
         return trip;
+    }
+    private static void RequireDeparture(DeliveryTrip trip)
+    {
+        if (trip.DepartedAt is null) Conflict("Inicia el recorrido antes de confirmar la entrega.");
     }
     private async Task<DeliveryAssignment> RequireAssignmentAsync(Guid id, AdminActorContext actor, bool manage, CancellationToken token)
     {

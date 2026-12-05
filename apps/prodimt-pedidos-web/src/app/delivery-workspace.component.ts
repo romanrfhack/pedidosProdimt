@@ -287,6 +287,7 @@ export class DeliveryWorkspaceComponent {
   }
 
   protected selectDriverStage(stage: DeliveryStage): void {
+    if (stage === 'deliver' && !this.trip?.departedAt) return;
     if (this.driverStage !== stage || this.showAllCustomers) this.expandedCustomerId = null;
     this.driverStage = stage;
     this.showAllCustomers = false;
@@ -570,6 +571,7 @@ export class DeliveryWorkspaceComponent {
 
   protected open(kind: EditorKind, assignment: DeliveryAssignment | null = null, order: DeliveryOrder | null = null, line: DeliveryLine | null = null, route: DeliveryRoute | null = null, deliveryLines: CustomerDeliveryLine[] | null = null): void {
     if (this.saving || this.editor || this.recovery || this.loading || this.storageError) return;
+    if (kind === 'deliver' && !this.trip?.departedAt) return;
     const titles: Record<EditorKind, string> = { count: 'Registrar conteo', 'planned-count': 'Registrar conteo', load: 'Confirmar carga',
       deliver: 'Registrar entrega', return: 'Registrar devolución', route: route ? 'Editar ruta' : 'Nueva ruta',
       'day-driver': this.dayDriverLabel, trip: 'Nueva vuelta', assign: 'Asignar a vuelta', location: 'Ubicación del cliente',
